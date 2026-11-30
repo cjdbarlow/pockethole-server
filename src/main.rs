@@ -1,16 +1,17 @@
 // Libraries
-use axum::{routing::get, Json, Router};
-use serde_json::{json, Value};
+use axum::{routing::get, Router};
 
-// Endpoints
-async fn api_about() -> Json<Value> {
-    Json(json!({ "name": "porthole", "protocol": 1 }))
-}
+// Source
+mod database;
+mod api;
 
 #[tokio::main]
 async fn main() {
+    // Open database
+    let _db = database::open_database();
+    
     // Endpoints
-    let app = Router::new().route("/v1/about", get(api_about));
+    let app = Router::new().route("/v1/about", get(api::api_about));
 
     // Listener
     // TODO: choose port from config

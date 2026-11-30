@@ -1,2 +1,5 @@
 /target
 /resources
+/data
+
+.DS_Store
