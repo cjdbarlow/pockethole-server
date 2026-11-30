@@ -1,10 +1,15 @@
 //Libraries
 use rusqlite::Connection;
 
+// Database functions
+pub fn open_database(database_folder: &str) -> Connection {
+    std::fs::create_dir_all(database_folder).unwrap();
 
-pub fn open_database() -> Connection {
-    std::fs::create_dir_all("data").unwrap();
-    let db = Connection::open("data/porthole.db").unwrap();
+    // open db
+    let db_path = std::path::Path::new(database_folder).join("porthole.db");
+    let db = Connection::open(db_path).unwrap();
+
+    // create tables if not existing already
     // manifest table lists the file path and the latest revision number
     // files table contains the file content
     db.execute_batch(

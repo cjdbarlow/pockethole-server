@@ -7,16 +7,21 @@ mod api;
 
 #[tokio::main]
 async fn main() {
+    // set environment variables
+    // todo; still let this be user settable, but closer
+    let listen = std::env::var("PORTHOLE_LISTEN").unwrap_or(String::from("127.0.0.1:9090"));
+    let database_folder = std::env::var("PORTHOLE_DATA").unwrap_or(String::from("data"));
+
     // Open database
-    let _db = database::open_database();
+    let _db = database::open_database(&database_folder);
     
     // Endpoints
     let app = Router::new().route("/v1/about", get(api::api_about));
 
     // Listener
-    // TODO: choose port from config
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:9090").await.unwrap();
-    
+    let listener = tokio::net::TcpListener::bind(listen.as_str()).await.unwrap();
+    println!("Porthole listening on {listen}");
+
     // Wait for requests until stopped.
     axum::serve(listener, app).await.unwrap();
 }
