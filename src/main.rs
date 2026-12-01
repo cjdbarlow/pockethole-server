@@ -1,5 +1,6 @@
 // Libraries
 use axum::{routing::get, Router};
+use std::sync::{Arc, Mutex};
 
 // Source
 mod database;
@@ -13,10 +14,13 @@ async fn main() {
     let database_folder = std::env::var("PORTHOLE_DATA").unwrap_or(String::from("data"));
 
     // Open database
-    let _db = database::open_database(&database_folder);
+    let db = Arc::new(Mutex::new(database::open_database(&database_folder)));
     
     // Endpoints
-    let app = Router::new().route("/v1/about", get(api::api_about));
+    let app = Router::new()
+        .route("/v1/about", get(api::api_about))
+        .route("/v1/files/{*file_path}", get(api::api_get_file))
+        .with_state(db);
 
     // Listener
     let listener = tokio::net::TcpListener::bind(listen.as_str()).await.unwrap();
