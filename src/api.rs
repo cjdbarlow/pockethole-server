@@ -2,11 +2,12 @@
 use serde_json::{json, Value};
 use axum::{Json};
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 
 use crate::database;
+use crate::database::Upload;
 
 // Endpoints
 pub async fn api_about() -> Json<Value> {
@@ -24,5 +25,22 @@ pub async fn api_get_file(
     match database::read_file(&connection, &file_path) {
         Some(text) => Ok(text),
         None => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+pub async fn api_put_file(
+    State(db): State<Arc<Mutex<Connection>>>,
+    Path(file_path): Path<String>,
+    headers: HeaderMap,
+    content: String,
+) -> Result<Json<Value>, StatusCode> {
+    let header = headers.get("X-Base-Rev").ok_or(StatusCode::BAD_REQUEST)?;
+    let text = header.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
+    let base_revision: i64 = text.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+
+    let mut connection = db.lock().unwrap();
+    match database::write_file(&mut connection, &file_path, base_revision, &content) {
+        Upload::Stored(revision) => Ok(Json(json!({ "rev": revision }))),
+        Upload::Refused => Err(StatusCode::CONFLICT),
     }
 }
