@@ -89,7 +89,8 @@ pub fn write_file(db: &mut Connection, file_path: &str, base_revision: i64, cont
     // 3. Otherwise, store it as a new revision in files
     transaction.execute("INSERT INTO files (file_path, file_content, created_at)
                             VALUES (?1, ?2, datetime('now'));",
-                        (file_path, content)).unwrap();
+                        (file_path, content))
+                        .unwrap();
 
     // 4. Update the manifest
     let new_revision = transaction.last_insert_rowid();
@@ -112,6 +113,7 @@ pub fn write_file(db: &mut Connection, file_path: &str, base_revision: i64, cont
 /// Format of reply, containing
 /// - the newest revision number
 /// - the list of changes
+/// NB: actual changes will have to be gotten later with api_get_file
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Changes {
     pub newest: i64,
@@ -163,6 +165,64 @@ pub fn list_changes(db: &mut Connection, since: i64) -> Changes {
         newest: latest_revision,
         changes
     }
+
+}
+
+// Delete a file
+/// enum for delete outcomes
+#[derive(Debug, PartialEq)]
+pub enum Delete {
+    Deleted(i64),
+    NotFound,
+    Refused,
+}
+
+pub fn delete_file(db: &mut Connection, file_path: &str, base_revision: i64) -> Delete {
+    // As write file, claim the transaction before reading
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+
+    // 1. Get the DB current revision number from the file in question
+    // Return NotFound if the file does not exist
+    let current_revision:i64 = match transaction
+        .query_row("SELECT revision_number
+                        FROM manifest
+                        WHERE file_path = ?1;", [file_path], |row| row.get(0))
+        .optional()
+        .unwrap()
+    {
+        None => return Delete::NotFound,
+        Some(revision) => revision,
+    };
+
+    // 2. Abandon the delete attempt if client is not synchronised with the server
+    if current_revision != base_revision {
+        return Delete::Refused;
+    }
+
+    // 3. Otherwise, 'delete' it from files by recording a new file with empty contents
+    // ACTUAL deletion of the content from the database will require periodic trash collection...
+    transaction.execute("INSERT INTO files (file_path, is_deleted, created_at)
+                            VALUES (?1, 1, datetime('now'));",
+                        [file_path])
+                        .unwrap();
+
+
+    // 4. Update the manifest to show the file is deleted
+    let new_revision = transaction.last_insert_rowid();
+
+    transaction.execute("INSERT INTO manifest (file_path, revision_number, is_deleted)
+                            VALUES (?1, ?2, 1)
+                            ON CONFLICT(file_path) DO UPDATE
+                            SET revision_number = excluded.revision_number,
+                                is_deleted = excluded.is_deleted;",
+                 (file_path, new_revision)).unwrap();
+
+    // 5. Commit transaction
+    transaction.commit().unwrap();
+
+    // 6. Return success
+    Delete::Deleted(new_revision)
+
 
 }
 
@@ -337,4 +397,97 @@ mod tests {
                 }
         );
     }
+
+    #[test]
+    fn test_delete_nonexistent_file_404() {
+        // Open database
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // Deleting a nonexistent file is rejected
+        assert_eq!(delete_file(&mut db, "nothing.org", 0), Delete::NotFound);
+    }
+
+
+    #[test]
+    fn test_delete_file_deletes_file() {
+        // Open database and write a file
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+
+        // Check that we can delete the file, and doing so advances the revision number
+        assert_eq!(delete_file(&mut db, "inbox.org", 1), Delete::Deleted(2));
+        assert_eq!(read_file(&db, "inbox.org"), None);
+    }
+
+    #[test]
+    fn test_delete_file_refuses_if_client_stale() {
+        // Open database, write a file, then update it
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+        assert_eq!(write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), Upload::Stored(2));
+
+        // Check that if we try an delete from revision 1, we fail...
+        assert_eq!(delete_file(&mut db, "inbox.org", 1), Delete::Refused);
+        // and that if we read the file, its still there at the latest revision
+        assert_eq!(read_file(&db, "inbox.org"), Some(String::from("* TODO Buy cow")));
+    }
+ 
+    #[test]
+    fn test_deleted_file_is_listed_in_changes() {
+        // open database, write and then delete a file
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+        assert_eq!(delete_file(&mut db, "inbox.org", 1), Delete::Deleted(2));
+
+        // check that the deletion is listed in changes, and that the file is listed as deleted
+        assert_eq!(
+            list_changes(&mut db, 0),
+            Changes {
+                newest: 2,
+                    changes: vec![
+                        Change {
+                            path: String::from("inbox.org"),
+                            rev: 2,
+                            deleted: true
+                        },
+                    ],
+                }
+        );
+    }
+
+    #[test]
+    fn test_upload_after_deletion_restores_file() {
+        // open database, write and then delete a file
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+        assert_eq!(delete_file(&mut db, "inbox.org", 1), Delete::Deleted(2));
+
+        // Reupload the file
+        assert_eq!(write_file(&mut db, "inbox.org", 2, "* TODO Buy cow"), Upload::Stored(3));
+
+        // Check the file is no longer deleted...
+        assert_eq!(
+            list_changes(&mut db, 0),
+            Changes {
+                newest: 3,
+                    changes: vec![
+                        Change {
+                            path: String::from("inbox.org"),
+                            rev: 3,
+                            deleted: false
+                        },
+                    ],
+                }
+        );
+
+        // ...And that it has its desired content
+        assert_eq!(read_file(&db, "inbox.org"), Some(String::from("* TODO Buy cow")));
+
+    }
+ 
 }
