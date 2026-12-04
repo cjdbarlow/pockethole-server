@@ -1,12 +1,14 @@
 //Libraries
 use serde_json::{json, Value};
 use axum::{Json};
-use axum::extract::{Path, State};
+use axum::extract::{Path, State, Query};
 use axum::http::{HeaderMap, StatusCode};
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
+use serde::Deserialize;
 
 use crate::database;
+use crate::database::Changes;
 use crate::database::Upload;
 
 // Endpoints
@@ -14,6 +16,7 @@ pub async fn api_about() -> Json<Value> {
     Json(json!({ "name": "porthole", "protocol": 1 }))
 }
 
+// get a file by name
 pub async fn api_get_file(
     // get current database handle (needed to see if another process has a lock)
     State(db): State<Arc<Mutex<Connection>>>,
@@ -28,6 +31,7 @@ pub async fn api_get_file(
     }
 }
 
+// upload a new or changed file
 pub async fn api_put_file(
     State(db): State<Arc<Mutex<Connection>>>,
     Path(file_path): Path<String>,
@@ -43,4 +47,20 @@ pub async fn api_put_file(
         Upload::Stored(revision) => Ok(Json(json!({ "rev": revision }))),
         Upload::Refused => Err(StatusCode::CONFLICT),
     }
+}
+
+// get changes since a certain revision
+/// declare a named int, which gives that revision number
+#[derive(Deserialize)]
+pub struct CurrentRevisionNumber {
+    since: i64,
+}
+
+/// get changes since the CurrentRevisionNumber
+pub async fn api_get_changes(
+    State(db): State<Arc<Mutex<Connection>>>,
+    Query(query): Query<CurrentRevisionNumber>,
+) -> Json<Changes> {
+    let mut connection = db.lock().unwrap();
+    Json(database::list_changes(&mut connection, query.since))
 }
