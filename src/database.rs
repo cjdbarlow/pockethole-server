@@ -1,5 +1,6 @@
 //Libraries
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use serde::Serialize;
 
 // Database functions
 fn init_database(db: &Connection) {
@@ -107,6 +108,64 @@ pub fn write_file(db: &mut Connection, file_path: &str, base_revision: i64, cont
     Upload::Stored(new_revision)
 }
 
+// Get changes since a certain revision number
+/// Format of reply, containing
+/// - the newest revision number
+/// - the list of changes
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Changes {
+    pub newest: i64,
+    pub changes: Vec<Change>,
+}
+
+/// An individual change
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Change {
+    pub path: String,
+    pub rev: i64,
+    pub deleted: bool,
+}
+
+/// The actual function
+pub fn list_changes(db: &mut Connection, since: i64) -> Changes {
+    // Sets SQL BEGIN without IMMEDIATE
+    // Ensures consistency in read state throughout
+    let transaction = db.transaction().unwrap();
+
+    // get the latest revision number
+    // return 0 if empty
+    let latest_revision: i64 = transaction
+        .query_row("SELECT coalesce(max(revision_number), 0) FROM manifest;", [], |row| row.get(0))
+        .unwrap();
+
+    // all changes after the devices current state (since)
+    let changes: Vec<Change> = transaction.prepare(
+        "SELECT file_path, revision_number, is_deleted
+              FROM manifest
+              WHERE revision_number >?1
+              ORDER BY revision_number;")
+        .unwrap()
+        // map each row of the returned SQL table to the Change struct
+        .query_map([since], |row| {
+            Ok(Change {
+                path: row.get(0)?,
+                rev: row.get(1)?,
+                deleted: row.get(2)?,
+            })
+        })
+        .unwrap()
+        .map(|change| change.unwrap())
+        // collect the individual Change(s) into a vector of Change(s)
+        .collect();
+
+    // return all as a Changes
+    Changes {
+        newest: latest_revision,
+        changes
+    }
+
+}
+
 // Tests
 #[cfg(test)]
 mod tests {
@@ -158,6 +217,7 @@ mod tests {
 
         // Check we can't update the file with the incorrect revision number
         assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy cow"), Upload::Refused);
+
         // Check that the file wasn't written
         assert_eq!(read_file(&db, "inbox.org"), Some(String::from("* TODO Buy milk")));
     }
@@ -171,5 +231,110 @@ mod tests {
 
         // Check if writing a new file increments the revision number
         assert_eq!(write_file(&mut db, "projects.org", 0, "* TODO World domination"), Upload::Stored(2));        
+    }
+
+    #[test]
+    fn test_list_changes_empty_database() {
+        // open db
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // Check there are no changes if the DB is empty
+        assert_eq!(
+            list_changes(&mut db, 0),
+            Changes { newest: 0, changes: vec![] }
+        );
+    }
+
+    #[test]
+    fn test_list_changes_since_zero() {
+        // Open DB
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // Write two files from revision 0
+        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+        assert_eq!(write_file(&mut db, "projects.org", 0, "* TODO World domination"), Upload::Stored(2));        
+
+        // Check that both changes are listed
+        assert_eq!(
+            list_changes(&mut db, 0),
+            Changes {
+                newest: 2,
+                    changes: vec![
+                        Change {
+                            path: String::from("inbox.org"),
+                            rev: 1,
+                            deleted: false
+                        },
+                        Change {
+                            path: String::from("projects.org"),
+                            rev: 2,
+                            deleted: false
+                        },
+                    ],
+                }
+        );
+    }
+
+    #[test]
+    fn test_list_changes_since_one() {
+        // Open DB
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // Write two files from revision 0
+        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+        assert_eq!(write_file(&mut db, "projects.org", 0, "* TODO World domination"), Upload::Stored(2));        
+
+        // Check that only the second change is listed when we look from rev 1
+        assert_eq!(
+            list_changes(&mut db, 1),
+            Changes {
+                newest: 2,
+                    changes: vec![
+                        Change {
+                            path: String::from("projects.org"),
+                            rev: 2,
+                            deleted: false
+                        },
+                    ],
+                }
+        );
+    }
+
+    #[test]
+    fn test_list_changes_with_revision() {
+        // Open DB
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // Write two files from revision 0
+        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+        assert_eq!(write_file(&mut db, "projects.org", 0, "* TODO World domination"), Upload::Stored(2));        
+
+        // Update one file
+        assert_eq!(write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), Upload::Stored(3));
+
+        // Check that only two files are reported, that the revision number is correct
+        // changes should be listed in revision order
+        assert_eq!(
+            list_changes(&mut db, 0),
+            Changes {
+                newest: 3,
+                    changes: vec![
+                        Change {
+                            path: String::from("projects.org"),
+                            rev: 2,
+                            deleted: false
+                        },
+                        Change {
+                            path: String::from("inbox.org"),
+                            rev: 3,
+                            deleted: false
+                        },
+                    ],
+                }
+        );
     }
 }
