@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 // Source
 mod database;
 mod api;
+mod content;
 
 #[tokio::main]
 async fn main() {
