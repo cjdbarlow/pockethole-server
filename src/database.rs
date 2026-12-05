@@ -33,7 +33,8 @@ pub fn open_database(database_folder: &str) -> Connection {
     // open db
     let db_path = std::path::Path::new(database_folder).join("porthole.db");
     let db = Connection::open(db_path).unwrap();
-
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    
     // create tables if not existing already
     init_database(&db);
 
