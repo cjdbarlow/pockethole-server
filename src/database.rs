@@ -4,27 +4,42 @@ use serde::Serialize;
 
 // Database functions
 fn init_database(db: &Connection) {
-    // create tables if not existing already
-    // files table contains all file content as well as revision history
-    // manifest is a smaller, subset table that just lists the file path and the latest revision number
-    db.execute_batch(
-        "
-         CREATE TABLE IF NOT EXISTS files (
-           revision_number INTEGER PRIMARY KEY AUTOINCREMENT,
-           file_path       TEXT NOT NULL,
-           file_content    TEXT,
-           is_deleted      INTEGER NOT NULL DEFAULT 0,
-           created_at      TEXT NOT NULL
-         );
-         
-         CREATE TABLE IF NOT EXISTS manifest (
-           file_path       TEXT PRIMARY KEY,
-           revision_number INTEGER NOT NULL,
-           is_deleted      INTEGER NOT NULL DEFAULT 0
-         );
-",
-    )
-    .unwrap();
+    // check the current database number
+    let schema_version:u16 = get_schema_version(db);
+
+    match schema_version {
+        // If no current tables, then create them and advance the schema number
+        0 => {
+            // files table contains all file content as well as revision history
+            // manifest is a smaller, subset table that just lists the file path and the latest revision number
+            db.execute_batch(
+                "
+                BEGIN;
+                CREATE TABLE IF NOT EXISTS files (
+                revision_number INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_path       TEXT NOT NULL,
+                file_content    TEXT,
+                is_deleted      INTEGER NOT NULL DEFAULT 0,
+                created_at      TEXT NOT NULL
+                );
+                
+                CREATE TABLE IF NOT EXISTS manifest (
+                file_path       TEXT PRIMARY KEY,
+                revision_number INTEGER NOT NULL,
+                is_deleted      INTEGER NOT NULL DEFAULT 0
+                );
+                
+                PRAGMA user_version = 1;
+                COMMIT;",
+            )
+            .unwrap();
+        },
+        // If the schema is at 1, leave it
+        1 => return,
+        // TODO implement other schema values later
+        2.. => panic!("Database version is too high."),
+    }
+
 }
 
 pub fn open_database(database_folder: &str) -> Connection {
@@ -223,8 +238,17 @@ pub fn delete_file(db: &mut Connection, file_path: &str, base_revision: i64) -> 
 
     // 6. Return success
     Delete::Deleted(new_revision)
+}
 
+pub fn get_schema_version(db: &Connection) -> u16 {
+    let schema_version:u16 = db.query_row(
+        "PRAGMA user_version;",
+        [],
+        |row| row.get(0),        
+    )
+    .unwrap();
 
+    schema_version
 }
 
 // Tests
@@ -491,4 +515,42 @@ mod tests {
 
     }
  
+    #[test]
+    fn test_new_db_is_v1() {
+        // Open database
+        let db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // Check that first version is v1
+        assert_eq!(get_schema_version(&db), 1);
+    }
+
+    #[test]
+    fn test_repeat_db_init_keeps_v1() {
+        // Open database
+        let db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // Re-init
+        init_database(&db);
+
+        // Check that version remains v1
+        assert_eq!(get_schema_version(&db), 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_init_fails_if_db_newer() {
+        // Open database
+        let db = Connection::open_in_memory().unwrap();
+
+        // Advance db version number
+        db.execute_batch("PRAGMA user_version = 2;")
+        .unwrap();
+
+        // Check that initialise of database causes panic
+        init_database(&db);
+    }
+
+
 }
