@@ -19,7 +19,7 @@ async fn main() {
     // Endpoints
     let app = Router::new()
         .route("/v1/about", get(api::api_about))
-        .route("/v1/files/{*file_path}", get(api::api_get_file).put(api::api_put_file))
+        .route("/v1/files/{*file_path}", get(api::api_get_file).put(api::api_put_file).delete(api::api_delete_file))
         .route("/v1/changes", get(api::api_get_changes))
         .with_state(db);
 

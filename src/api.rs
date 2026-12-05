@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 
-use crate::database;
+use crate::database::{self, Delete};
 use crate::database::Changes;
 use crate::database::Upload;
 
@@ -63,4 +63,22 @@ pub async fn api_get_changes(
 ) -> Json<Changes> {
     let mut connection = db.lock().unwrap();
     Json(database::list_changes(&mut connection, query.since))
+}
+
+// delete a file
+pub async fn api_delete_file(
+    State(db): State<Arc<Mutex<Connection>>>,
+    Path(file_path): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    let header = headers.get("X-Base-Rev").ok_or(StatusCode::BAD_REQUEST)?;
+    let text = header.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
+    let base_revision: i64 = text.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+
+    let mut connection = db.lock().unwrap();
+    match database::delete_file(&mut connection, &file_path, base_revision) {
+        Delete::Deleted(revision) => Ok(Json(json!({ "rev": revision }))),
+        Delete::NotFound => Err(StatusCode::NOT_FOUND),
+        Delete::Refused => Err(StatusCode::CONFLICT),
+    }
 }
