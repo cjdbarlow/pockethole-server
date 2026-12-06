@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use axum::{Json};
 use axum::extract::{Path, State, Query};
 use axum::http::{HeaderMap, StatusCode};
+use axum::body::Bytes;
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 use serde::Deserialize;
@@ -10,6 +11,14 @@ use serde::Deserialize;
 use crate::database::{self, DatabaseDeleteOutcome};
 use crate::database::DatabaseStatus;
 use crate::database::DatabaseUploadOutcome;
+use crate::files::{classify_file, save_attachment, FileContent};
+
+// Database status shared by API handlers
+#[derive(Clone)]
+pub struct PortholeState {
+    pub db: Arc<Mutex<Connection>>,
+    pub attachments_folder: std::path::PathBuf,
+}
 
 // Endpoints
 pub async fn about() -> Json<Value> {
@@ -19,7 +28,7 @@ pub async fn about() -> Json<Value> {
 // get a file by name
 pub async fn get_file(
     // get current database handle (needed to see if another process has a lock)
-    State(db): State<Arc<Mutex<Connection>>>,
+    State(state): State<PortholeState>,
     // get path to the file
     Path(file_path): Path<String>, ) -> Result<String, StatusCode> {
 
@@ -28,7 +37,7 @@ pub async fn get_file(
         return Err(StatusCode::BAD_REQUEST);
     }       
 
-    let connection = db.lock().unwrap();
+    let connection = state.db.lock().unwrap();
 
     match database::db_read_file(&connection, &file_path) {
         Some(text) => Ok(text),
@@ -38,10 +47,10 @@ pub async fn get_file(
 
 // upload a new or changed file
 pub async fn put_file(
-    State(db): State<Arc<Mutex<Connection>>>,
+    State(state): State<PortholeState>,
     Path(file_path): Path<String>,
     headers: HeaderMap,
-    content: String,
+    body: Bytes,
 ) -> Result<Json<Value>, StatusCode> {
     // check safe API path
     if !is_safe_path(&file_path) {
@@ -51,9 +60,20 @@ pub async fn put_file(
     let header = headers.get("X-Base-Rev").ok_or(StatusCode::BAD_REQUEST)?;
     let text = header.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
     let base_revision: i64 = text.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+    
+    // declare file as utf8 or binary
+    let content = classify_file(&body);
 
-    let mut connection = db.lock().unwrap();
-    match database::db_write_file(&mut connection, &file_path, base_revision, &content) {
+    // if the file is binary, then save it to the attachments folder 
+    if let FileContent::Binary(_) = &content {
+        save_attachment(&state.attachments_folder, &body);
+    }
+
+    // then write the record to the database
+    //// open db connection
+    let mut connection = state.db.lock().unwrap();
+    //// check outcome
+    match database::db_write_file(&mut connection, &file_path, base_revision, &content,) {
         DatabaseUploadOutcome::Stored(revision) => Ok(Json(json!({ "rev": revision }))),
         DatabaseUploadOutcome::Refused => Err(StatusCode::CONFLICT),
     }
@@ -68,16 +88,16 @@ pub struct CurrentRevisionNumber {
 
 /// get changes since the CurrentRevisionNumber
 pub async fn get_status(
-    State(db): State<Arc<Mutex<Connection>>>,
+    State(state): State<PortholeState>,
     Query(query): Query<CurrentRevisionNumber>,
 ) -> Json<DatabaseStatus> {
-    let mut connection = db.lock().unwrap();
+    let mut connection = state.db.lock().unwrap();
     Json(database::db_get_status(&mut connection, query.since))
 }
 
 // delete a file
 pub async fn delete_file(
-    State(db): State<Arc<Mutex<Connection>>>,
+    State(state): State<PortholeState>,
     Path(file_path): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
@@ -90,7 +110,7 @@ pub async fn delete_file(
     let text = header.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
     let base_revision: i64 = text.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
 
-    let mut connection = db.lock().unwrap();
+    let mut connection = state.db.lock().unwrap();
     match database::db_delete_file(&mut connection, &file_path, base_revision) {
         DatabaseDeleteOutcome::Deleted(revision) => Ok(Json(json!({ "rev": revision }))),
         DatabaseDeleteOutcome::NotFound => Err(StatusCode::NOT_FOUND),

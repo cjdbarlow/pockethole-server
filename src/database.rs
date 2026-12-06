@@ -1,6 +1,7 @@
 //Libraries
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
+use crate::files::{FileContent, hash_bytes};
 
 // Database functions
 fn init_database(db: &Connection) {
@@ -60,6 +61,8 @@ pub fn db_open(database_folder: &str) -> Connection {
 }
 
 // Read file from the database
+// for a UTF8, the row contains the file contents and its metadata
+// for a binary file, the row contains the metadata and a pointer to where the file is stored on disk
 pub fn db_read_file(db: &Connection, file_path: &str) -> Option<String> {
     // NB: manifest always lists the most recent revision number, so we can just take that value
     db.query_row(
@@ -86,7 +89,9 @@ pub enum DatabaseUploadOutcome {
     Refused,
 }
 
-pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, content: &str) -> DatabaseUploadOutcome {
+pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, content: &FileContent) -> DatabaseUploadOutcome {
+
+
     // 0. You gotta fight, for your right, to DB reads
     // (claim it before reading, so it doens't change before the read and the write
     let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
@@ -104,11 +109,32 @@ pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, c
         return DatabaseUploadOutcome::Refused;
     }
 
-    // 3. Otherwise, store it as a new revision in files
-    transaction.execute("INSERT INTO files (file_path, file_content, created_at)
-                            VALUES (?1, ?2, datetime('now'));",
-                        (file_path, content))
-                        .unwrap();
+    // 3. Otherwise, write the file
+    match content {
+        // if utf8, write directly to database
+        FileContent::Utf8(content) => {
+            transaction.execute("INSERT INTO files (file_path, file_content, created_at)
+                                    VALUES (?1, ?2, datetime('now'));",
+                                (file_path, content))
+                                .unwrap_or_else(
+                                    |e|
+                                    panic!("Failed to write UTF8 file to database: {e}: {file_path}")
+                                );
+        }
+        // if binary, write the pointer to the db
+        // (saving the binary file to disk is handled seperately)
+        FileContent::Binary(content) => {
+            let hash = hash_bytes(content);
+
+            transaction.execute("INSERT INTO files (file_path, file_hash, is_binary, created_at)
+                                    VALUES (?1, ?2, 1, datetime('now'));",
+                                (file_path, hash))
+                                .unwrap_or_else(
+                                    |e|
+                                    panic!("Failed to write binary file to database: {e}: {file_path}")
+                                );
+        }
+    }
 
     // 4. Update the manifest
     let new_revision = transaction.last_insert_rowid();
@@ -273,7 +299,7 @@ mod tests {
         init_database(&db);
 
         // Check we can write a file
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
 
         // Check we can read the file
         assert_eq!(db_read_file(&db, "inbox.org"), Some(String::from("* TODO Buy milk")));
@@ -285,10 +311,10 @@ mod tests {
         // open db and write a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);    
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
 
         // Check we can update the file
-        assert_eq!(db_write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), DatabaseUploadOutcome::Stored(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseUploadOutcome::Stored(2));
 
         // Check we can read the updated file
         assert_eq!(db_read_file(&db, "inbox.org"), Some(String::from("* TODO Buy cow")));
@@ -300,10 +326,10 @@ mod tests {
         // open db and write a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);    
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
 
         // Check we can't update the file with the incorrect revision number
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy cow"), DatabaseUploadOutcome::Refused);
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseUploadOutcome::Refused);
 
         // Check that the file wasn't written
         assert_eq!(db_read_file(&db, "inbox.org"), Some(String::from("* TODO Buy milk")));
@@ -314,10 +340,10 @@ mod tests {
         // open db and write two files
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);    
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1)); 
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1)); 
 
         // Check if writing a new file increments the revision number
-        assert_eq!(db_write_file(&mut db, "projects.org", 0, "* TODO World domination"), DatabaseUploadOutcome::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))), DatabaseUploadOutcome::Stored(2));        
     }
 
     #[test]
@@ -340,8 +366,8 @@ mod tests {
         init_database(&db);
 
         // Write two files from revision 0
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
-        assert_eq!(db_write_file(&mut db, "projects.org", 0, "* TODO World domination"), DatabaseUploadOutcome::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))), DatabaseUploadOutcome::Stored(2));        
 
         // Check that both changes are listed
         assert_eq!(
@@ -371,8 +397,8 @@ mod tests {
         init_database(&db);
 
         // Write two files from revision 0
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
-        assert_eq!(db_write_file(&mut db, "projects.org", 0, "* TODO World domination"), DatabaseUploadOutcome::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))), DatabaseUploadOutcome::Stored(2));        
 
         // Check that only the second change is listed when we look from rev 1
         assert_eq!(
@@ -397,11 +423,11 @@ mod tests {
         init_database(&db);
 
         // Write two files from revision 0
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
-        assert_eq!(db_write_file(&mut db, "projects.org", 0, "* TODO World domination"), DatabaseUploadOutcome::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))), DatabaseUploadOutcome::Stored(2));        
 
         // Update one file
-        assert_eq!(db_write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), DatabaseUploadOutcome::Stored(3));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseUploadOutcome::Stored(3));
 
         // Check that only two files are reported, that the revision number is correct
         // changes should be listed in revision order
@@ -441,7 +467,7 @@ mod tests {
         // Open database and write a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
 
         // Check that we can delete the file, and doing so advances the revision number
         assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Deleted(2));
@@ -453,8 +479,8 @@ mod tests {
         // Open database, write a file, then update it
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
-        assert_eq!(db_write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), DatabaseUploadOutcome::Stored(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseUploadOutcome::Stored(2));
 
         // Check that if we try an delete from revision 1, we fail...
         assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Refused);
@@ -467,7 +493,7 @@ mod tests {
         // open database, write and then delete a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
         assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Deleted(2));
 
         // check that the deletion is listed in changes, and that the file is listed as deleted
@@ -491,11 +517,11 @@ mod tests {
         // open database, write and then delete a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
         assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Deleted(2));
 
         // Reupload the file
-        assert_eq!(db_write_file(&mut db, "inbox.org", 2, "* TODO Buy cow"), DatabaseUploadOutcome::Stored(3));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 2, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseUploadOutcome::Stored(3));
 
         // Check the file is no longer deleted...
         assert_eq!(
@@ -554,5 +580,36 @@ mod tests {
         init_database(&db);
     }
 
+    #[test]
+    fn test_write_binary_records_hash() {
+        // binary file to be written
+        let binary_file = vec![137, 80, 78, 71];
+
+        // open database
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // Write binary file
+        assert_eq!(
+            db_write_file(&mut db, "map.png", 0, &FileContent::Binary(binary_file.clone())),
+            DatabaseUploadOutcome::Stored(1));
+
+        // check that the file has been recorded as binary in the db
+        let is_binary: bool = db
+            .query_row("SELECT is_binary
+                            FROM files
+                            WHERE file_path = 'map.png' AND revision_number = 1",
+                        [], |row| row.get(0))
+            .unwrap();
+
+        let file_hash: String = db
+            .query_row("SELECT file_hash
+                            FROM files
+                            WHERE file_path = 'map.png' AND revision_number = 1", [], |row| row.get(0))
+            .unwrap();
+        
+        assert!(is_binary);
+        assert_eq!(file_hash, hash_bytes(&binary_file));
+    }
 
 }
