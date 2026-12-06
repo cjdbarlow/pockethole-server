@@ -19,6 +19,8 @@ fn init_database(db: &Connection) {
                 revision_number INTEGER PRIMARY KEY AUTOINCREMENT,
                 file_path       TEXT NOT NULL,
                 file_content    TEXT,
+                file_hash       TEXT,
+                is_binary       INTEGER NOT NULL DEFAULT 0,
                 is_deleted      INTEGER NOT NULL DEFAULT 0,
                 created_at      TEXT NOT NULL
                 );

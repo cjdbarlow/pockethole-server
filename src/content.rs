@@ -1,4 +1,6 @@
 //Libraries
+use sha2::{Digest};
+use hex;
 
 // Determine file type
 // - UTF-8 will be stored in sqlite, and can have merge conflicts resolved
@@ -28,6 +30,14 @@ pub fn classify_file(bytes: &[u8]) -> Content {
     } else {
         return Content::Binary(bytes.to_vec());
     }
+}
+
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    let hash = sha2::Sha256::digest(bytes);
+    // return hash as a string
+    // aside, this was interesting as a reason why this isn't done by default
+    // https://news.ycombinator.com/item?id=21334799
+    hex::encode(hash)
 }
 
 // Tests
@@ -85,5 +95,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_hash_known_value() {
+        assert_eq!(
+            hash_bytes(b"hello world"),
+            String::from("b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9")
+        );
 
+        assert_ne!(
+            hash_bytes(b"goodbye world"),
+            String::from("b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9")
+        );
+    }
 }
