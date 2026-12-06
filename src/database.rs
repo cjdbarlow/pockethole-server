@@ -98,11 +98,7 @@ pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, c
 
     // 1. Get the DB current revision number from the file in question
     // Return 0 if it has never been stored
-    let current_revision: i64 = transaction
-        .query_row("SELECT revision_number FROM manifest WHERE file_path = ?1;", [file_path], |row| row.get(0))
-        .optional()
-        .unwrap()
-        .unwrap_or(0);
+    let current_revision = db_get_file_current_revision(&transaction, file_path);
 
     // 2. Abandon the write attempt if client is not synchronised with the DB
     if current_revision != base_revision {
@@ -225,18 +221,13 @@ pub fn db_delete_file(db: &mut Connection, file_path: &str, base_revision: i64) 
     // As write row, claim the transaction before reading
     let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
 
-    // 1. Get the DB current revision number from the row in question
+    // 1. Get the DB current revision number for that file
+    let current_revision = db_get_file_current_revision(&transaction, file_path);
+
     // Return NotFound if the file does not exist
-    let current_revision:i64 = match transaction
-        .query_row("SELECT revision_number
-                        FROM manifest
-                        WHERE file_path = ?1;", [file_path], |row| row.get(0))
-        .optional()
-        .unwrap()
-    {
-        None => return DatabaseDeleteOutcome::NotFound,
-        Some(revision) => revision,
-    };
+    if current_revision == 0 {
+        return DatabaseDeleteOutcome::NotFound;
+    }
 
     // 2. Abandon the delete attempt if client is not synchronised with the server
     if current_revision != base_revision {
@@ -277,6 +268,19 @@ pub fn get_schema_version(db: &Connection) -> u16 {
     .unwrap();
 
     schema_version
+}
+
+// function to get the current revision of a file
+pub fn db_get_file_current_revision(db: &Connection, file_path: &str) -> i64 {
+    // manifest always holds the latest revision number, and its smaller, so look there
+    db.query_row("SELECT revision_number
+                       FROM manifest
+                       WHERE file_path = ?1;",
+                [file_path],
+                |row| row.get(0))
+        .optional()
+        .unwrap()
+        .unwrap_or(0)
 }
 
 // Tests
@@ -611,5 +615,39 @@ mod tests {
         assert!(is_binary);
         assert_eq!(file_hash, hash_bytes(&binary_file));
     }
+
+    #[test]
+    fn test_missing_file_has_no_revision() {
+        // open db
+        let db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // check if there is no file function returns 0
+        assert_eq!(db_get_file_current_revision(&db, "nothing.org"), 0);        
+    }
+
+    #[test]
+    fn test_new_file_is_revision_1() {
+        // open db and write file
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
+
+        // check new file returns revision 1
+        assert_eq!(db_get_file_current_revision(&db, "inbox.org"), 1);       
+    }
+
+    #[test]
+    fn test_edited_file_is_revision_2() {
+        // open db write file edit file etc
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseUploadOutcome::Stored(2));
+
+        // check edited file returns revision 2
+        assert_eq!(db_get_file_current_revision(&db, "inbox.org"), 2);       
+    }
+
 
 }
