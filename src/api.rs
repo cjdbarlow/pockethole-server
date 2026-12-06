@@ -61,6 +61,32 @@ pub async fn put_file(
     let text = header.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
     let base_revision: i64 = text.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
     
+    // check the base is current before saving anything
+    // this is a bit clunky because there is a lock for getting database version currency...
+    // and a second lock for writing the record
+    // the issue is balancing:
+    // a) avoiding locking the db whilst save_file is uploading a large binary to the /attachments
+    //    outside of sqlite
+    // b) if the db is only read AFTER the attachment is uploaded, and then the client discovers its
+    //    stale then an upload will 'fail' despite the attachment already having gone
+    // So, the approach is:
+    // 1. check the database version and make sure we are current
+    // 2. save file to disk
+    // 3. check db version (again) and write the database record
+    // - as stated above, if the version has changed between step 1 and 3, then:
+    //      - the file will have been written 
+    //      - the database update will fail
+    //      - therefore the file will be on disk but without a corresponding record
+    //      - TODO: find a fix for this later if its an issue
+    //      - my reckon is it won't be - if the upload is tried again then the hashes will match
+    //      - so the 'save file' process will be v quick and the db is unlikely to advance in that time
+    {
+        let connection = state.db.lock().unwrap();
+        if database::db_get_file_current_revision(&connection, &file_path) != base_revision {
+            return Err(StatusCode::CONFLICT);
+        }
+    }
+
     // declare file as utf8 or binary
     let content = classify_file(&body);
 
