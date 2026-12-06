@@ -5,9 +5,9 @@ use serde::Serialize;
 // Database functions
 fn init_database(db: &Connection) {
     // check the current database number
-    let schema_version:u16 = get_schema_version(db);
+    let get_db_schema_version:u16 = get_schema_version(db);
 
-    match schema_version {
+    match get_db_schema_version {
         // If no current tables, then create them and advance the schema number
         0 => {
             // files table contains all file content as well as revision history
@@ -44,7 +44,7 @@ fn init_database(db: &Connection) {
 
 }
 
-pub fn open_database(database_folder: &str) -> Connection {
+pub fn db_open(database_folder: &str) -> Connection {
     std::fs::create_dir_all(database_folder).unwrap();
 
     // open db
@@ -60,7 +60,7 @@ pub fn open_database(database_folder: &str) -> Connection {
 }
 
 // Read file from the database
-pub fn read_file(db: &Connection, file_path: &str) -> Option<String> {
+pub fn db_read_file(db: &Connection, file_path: &str) -> Option<String> {
     // NB: manifest always lists the most recent revision number, so we can just take that value
     db.query_row(
         "SELECT file_content FROM files
@@ -81,12 +81,12 @@ pub fn read_file(db: &Connection, file_path: &str) -> Option<String> {
 // Write file into the database
 /// enum for write outcomes
 #[derive(Debug, PartialEq)]
-pub enum Upload {
+pub enum DatabaseUploadOutcome {
     Stored(i64),
     Refused,
 }
 
-pub fn write_file(db: &mut Connection, file_path: &str, base_revision: i64, content: &str) -> Upload {
+pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, content: &str) -> DatabaseUploadOutcome {
     // 0. You gotta fight, for your right, to DB reads
     // (claim it before reading, so it doens't change before the read and the write
     let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
@@ -101,7 +101,7 @@ pub fn write_file(db: &mut Connection, file_path: &str, base_revision: i64, cont
 
     // 2. Abandon the write attempt if client is not synchronised with the DB
     if current_revision != base_revision {
-        return Upload::Refused;
+        return DatabaseUploadOutcome::Refused;
     }
 
     // 3. Otherwise, store it as a new revision in files
@@ -124,7 +124,7 @@ pub fn write_file(db: &mut Connection, file_path: &str, base_revision: i64, cont
     transaction.commit().unwrap();
 
     // 6. Return success
-    Upload::Stored(new_revision)
+    DatabaseUploadOutcome::Stored(new_revision)
 }
 
 // Get changes since a certain revision number
@@ -133,21 +133,21 @@ pub fn write_file(db: &mut Connection, file_path: &str, base_revision: i64, cont
 /// - the list of changes
 /// NB: actual changes will have to be gotten later with api_get_file
 #[derive(Debug, PartialEq, Serialize)]
-pub struct Changes {
+pub struct DatabaseStatus {
     pub newest: i64,
-    pub changes: Vec<Change>,
+    pub changes: Vec<DatabaseChange>,
 }
 
 /// An individual change
 #[derive(Debug, PartialEq, Serialize)]
-pub struct Change {
+pub struct DatabaseChange {
     pub path: String,
     pub rev: i64,
     pub deleted: bool,
 }
 
 /// The actual function
-pub fn list_changes(db: &mut Connection, since: i64) -> Changes {
+pub fn db_get_status(db: &mut Connection, since: i64) -> DatabaseStatus {
     // Sets SQL BEGIN without IMMEDIATE
     // Ensures consistency in read state throughout
     let transaction = db.transaction().unwrap();
@@ -159,7 +159,7 @@ pub fn list_changes(db: &mut Connection, since: i64) -> Changes {
         .unwrap();
 
     // all changes after the devices current state (since)
-    let changes: Vec<Change> = transaction.prepare(
+    let changes: Vec<DatabaseChange> = transaction.prepare(
         "SELECT file_path, revision_number, is_deleted
               FROM manifest
               WHERE revision_number >?1
@@ -167,7 +167,7 @@ pub fn list_changes(db: &mut Connection, since: i64) -> Changes {
         .unwrap()
         // map each row of the returned SQL table to the Change struct
         .query_map([since], |row| {
-            Ok(Change {
+            Ok(DatabaseChange {
                 path: row.get(0)?,
                 rev: row.get(1)?,
                 deleted: row.get(2)?,
@@ -179,27 +179,27 @@ pub fn list_changes(db: &mut Connection, since: i64) -> Changes {
         .collect();
 
     // return all as a Changes
-    Changes {
+    DatabaseStatus {
         newest: latest_revision,
         changes
     }
 
 }
 
-// Delete a file
+// Delete a row in the database
 /// enum for delete outcomes
 #[derive(Debug, PartialEq)]
-pub enum Delete {
+pub enum DatabaseDeleteOutcome {
     Deleted(i64),
     NotFound,
     Refused,
 }
 
-pub fn delete_file(db: &mut Connection, file_path: &str, base_revision: i64) -> Delete {
-    // As write file, claim the transaction before reading
+pub fn db_delete_file(db: &mut Connection, file_path: &str, base_revision: i64) -> DatabaseDeleteOutcome {
+    // As write row, claim the transaction before reading
     let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
 
-    // 1. Get the DB current revision number from the file in question
+    // 1. Get the DB current revision number from the row in question
     // Return NotFound if the file does not exist
     let current_revision:i64 = match transaction
         .query_row("SELECT revision_number
@@ -208,13 +208,13 @@ pub fn delete_file(db: &mut Connection, file_path: &str, base_revision: i64) -> 
         .optional()
         .unwrap()
     {
-        None => return Delete::NotFound,
+        None => return DatabaseDeleteOutcome::NotFound,
         Some(revision) => revision,
     };
 
     // 2. Abandon the delete attempt if client is not synchronised with the server
     if current_revision != base_revision {
-        return Delete::Refused;
+        return DatabaseDeleteOutcome::Refused;
     }
 
     // 3. Otherwise, 'delete' it from files by recording a new file with empty contents
@@ -239,7 +239,7 @@ pub fn delete_file(db: &mut Connection, file_path: &str, base_revision: i64) -> 
     transaction.commit().unwrap();
 
     // 6. Return success
-    Delete::Deleted(new_revision)
+    DatabaseDeleteOutcome::Deleted(new_revision)
 }
 
 pub fn get_schema_version(db: &Connection) -> u16 {
@@ -263,7 +263,7 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         init_database(&db);
 
-        assert_eq!(read_file(&db, "nothing.org"), None);
+        assert_eq!(db_read_file(&db, "nothing.org"), None);
     }
 
     #[test]
@@ -273,10 +273,10 @@ mod tests {
         init_database(&db);
 
         // Check we can write a file
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
 
         // Check we can read the file
-        assert_eq!(read_file(&db, "inbox.org"), Some(String::from("* TODO Buy milk")));
+        assert_eq!(db_read_file(&db, "inbox.org"), Some(String::from("* TODO Buy milk")));
 
     }
 
@@ -285,13 +285,13 @@ mod tests {
         // open db and write a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);    
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
 
         // Check we can update the file
-        assert_eq!(write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), Upload::Stored(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), DatabaseUploadOutcome::Stored(2));
 
         // Check we can read the updated file
-        assert_eq!(read_file(&db, "inbox.org"), Some(String::from("* TODO Buy cow")));
+        assert_eq!(db_read_file(&db, "inbox.org"), Some(String::from("* TODO Buy cow")));
     }
 
     // TODO This test probably needs replacing when merge handling is sorted
@@ -300,13 +300,13 @@ mod tests {
         // open db and write a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);    
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
 
         // Check we can't update the file with the incorrect revision number
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy cow"), Upload::Refused);
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy cow"), DatabaseUploadOutcome::Refused);
 
         // Check that the file wasn't written
-        assert_eq!(read_file(&db, "inbox.org"), Some(String::from("* TODO Buy milk")));
+        assert_eq!(db_read_file(&db, "inbox.org"), Some(String::from("* TODO Buy milk")));
     }
 
     #[test]
@@ -314,10 +314,10 @@ mod tests {
         // open db and write two files
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);    
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1)); 
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1)); 
 
         // Check if writing a new file increments the revision number
-        assert_eq!(write_file(&mut db, "projects.org", 0, "* TODO World domination"), Upload::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, "* TODO World domination"), DatabaseUploadOutcome::Stored(2));        
     }
 
     #[test]
@@ -328,8 +328,8 @@ mod tests {
 
         // Check there are no changes if the DB is empty
         assert_eq!(
-            list_changes(&mut db, 0),
-            Changes { newest: 0, changes: vec![] }
+            db_get_status(&mut db, 0),
+            DatabaseStatus { newest: 0, changes: vec![] }
         );
     }
 
@@ -340,21 +340,21 @@ mod tests {
         init_database(&db);
 
         // Write two files from revision 0
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
-        assert_eq!(write_file(&mut db, "projects.org", 0, "* TODO World domination"), Upload::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, "* TODO World domination"), DatabaseUploadOutcome::Stored(2));        
 
         // Check that both changes are listed
         assert_eq!(
-            list_changes(&mut db, 0),
-            Changes {
+            db_get_status(&mut db, 0),
+            DatabaseStatus {
                 newest: 2,
                     changes: vec![
-                        Change {
+                        DatabaseChange {
                             path: String::from("inbox.org"),
                             rev: 1,
                             deleted: false
                         },
-                        Change {
+                        DatabaseChange {
                             path: String::from("projects.org"),
                             rev: 2,
                             deleted: false
@@ -371,16 +371,16 @@ mod tests {
         init_database(&db);
 
         // Write two files from revision 0
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
-        assert_eq!(write_file(&mut db, "projects.org", 0, "* TODO World domination"), Upload::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, "* TODO World domination"), DatabaseUploadOutcome::Stored(2));        
 
         // Check that only the second change is listed when we look from rev 1
         assert_eq!(
-            list_changes(&mut db, 1),
-            Changes {
+            db_get_status(&mut db, 1),
+            DatabaseStatus {
                 newest: 2,
                     changes: vec![
-                        Change {
+                        DatabaseChange {
                             path: String::from("projects.org"),
                             rev: 2,
                             deleted: false
@@ -397,25 +397,25 @@ mod tests {
         init_database(&db);
 
         // Write two files from revision 0
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
-        assert_eq!(write_file(&mut db, "projects.org", 0, "* TODO World domination"), Upload::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, "* TODO World domination"), DatabaseUploadOutcome::Stored(2));        
 
         // Update one file
-        assert_eq!(write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), Upload::Stored(3));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), DatabaseUploadOutcome::Stored(3));
 
         // Check that only two files are reported, that the revision number is correct
         // changes should be listed in revision order
         assert_eq!(
-            list_changes(&mut db, 0),
-            Changes {
+            db_get_status(&mut db, 0),
+            DatabaseStatus {
                 newest: 3,
                     changes: vec![
-                        Change {
+                        DatabaseChange {
                             path: String::from("projects.org"),
                             rev: 2,
                             deleted: false
                         },
-                        Change {
+                        DatabaseChange {
                             path: String::from("inbox.org"),
                             rev: 3,
                             deleted: false
@@ -432,7 +432,7 @@ mod tests {
         init_database(&db);
 
         // Deleting a nonexistent file is rejected
-        assert_eq!(delete_file(&mut db, "nothing.org", 0), Delete::NotFound);
+        assert_eq!(db_delete_file(&mut db, "nothing.org", 0), DatabaseDeleteOutcome::NotFound);
     }
 
 
@@ -441,11 +441,11 @@ mod tests {
         // Open database and write a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
 
         // Check that we can delete the file, and doing so advances the revision number
-        assert_eq!(delete_file(&mut db, "inbox.org", 1), Delete::Deleted(2));
-        assert_eq!(read_file(&db, "inbox.org"), None);
+        assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Deleted(2));
+        assert_eq!(db_read_file(&db, "inbox.org"), None);
     }
 
     #[test]
@@ -453,13 +453,13 @@ mod tests {
         // Open database, write a file, then update it
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
-        assert_eq!(write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), Upload::Stored(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, "* TODO Buy cow"), DatabaseUploadOutcome::Stored(2));
 
         // Check that if we try an delete from revision 1, we fail...
-        assert_eq!(delete_file(&mut db, "inbox.org", 1), Delete::Refused);
+        assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Refused);
         // and that if we read the file, its still there at the latest revision
-        assert_eq!(read_file(&db, "inbox.org"), Some(String::from("* TODO Buy cow")));
+        assert_eq!(db_read_file(&db, "inbox.org"), Some(String::from("* TODO Buy cow")));
     }
  
     #[test]
@@ -467,16 +467,16 @@ mod tests {
         // open database, write and then delete a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
-        assert_eq!(delete_file(&mut db, "inbox.org", 1), Delete::Deleted(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Deleted(2));
 
         // check that the deletion is listed in changes, and that the file is listed as deleted
         assert_eq!(
-            list_changes(&mut db, 0),
-            Changes {
+            db_get_status(&mut db, 0),
+            DatabaseStatus {
                 newest: 2,
                     changes: vec![
-                        Change {
+                        DatabaseChange {
                             path: String::from("inbox.org"),
                             rev: 2,
                             deleted: true
@@ -491,19 +491,19 @@ mod tests {
         // open database, write and then delete a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), Upload::Stored(1));
-        assert_eq!(delete_file(&mut db, "inbox.org", 1), Delete::Deleted(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, "* TODO Buy milk"), DatabaseUploadOutcome::Stored(1));
+        assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Deleted(2));
 
         // Reupload the file
-        assert_eq!(write_file(&mut db, "inbox.org", 2, "* TODO Buy cow"), Upload::Stored(3));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 2, "* TODO Buy cow"), DatabaseUploadOutcome::Stored(3));
 
         // Check the file is no longer deleted...
         assert_eq!(
-            list_changes(&mut db, 0),
-            Changes {
+            db_get_status(&mut db, 0),
+            DatabaseStatus {
                 newest: 3,
                     changes: vec![
-                        Change {
+                        DatabaseChange {
                             path: String::from("inbox.org"),
                             rev: 3,
                             deleted: false
@@ -513,7 +513,7 @@ mod tests {
         );
 
         // ...And that it has its desired content
-        assert_eq!(read_file(&db, "inbox.org"), Some(String::from("* TODO Buy cow")));
+        assert_eq!(db_read_file(&db, "inbox.org"), Some(String::from("* TODO Buy cow")));
 
     }
  

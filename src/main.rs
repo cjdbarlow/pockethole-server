@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 // Source
 mod database;
 mod api;
-mod content;
+mod files;
 
 #[tokio::main]
 async fn main() {
@@ -15,13 +15,13 @@ async fn main() {
     let database_folder = std::env::var("PORTHOLE_DATA").unwrap_or(String::from("data"));
 
     // Open database
-    let db = Arc::new(Mutex::new(database::open_database(&database_folder)));
+    let db = Arc::new(Mutex::new(database::db_open(&database_folder)));
     
     // Endpoints
     let app = Router::new()
-        .route("/v1/about", get(api::api_about))
-        .route("/v1/files/{*file_path}", get(api::api_get_file).put(api::api_put_file).delete(api::api_delete_file))
-        .route("/v1/changes", get(api::api_get_changes))
+        .route("/v1/about", get(api::about))
+        .route("/v1/files/{*file_path}", get(api::get_file).put(api::put_file).delete(api::delete_file))
+        .route("/v1/changes", get(api::get_status))
         .with_state(db);
 
     // Listener

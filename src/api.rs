@@ -7,17 +7,17 @@ use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 
-use crate::database::{self, Delete};
-use crate::database::Changes;
-use crate::database::Upload;
+use crate::database::{self, DatabaseDeleteOutcome};
+use crate::database::DatabaseStatus;
+use crate::database::DatabaseUploadOutcome;
 
 // Endpoints
-pub async fn api_about() -> Json<Value> {
+pub async fn about() -> Json<Value> {
     Json(json!({ "name": "porthole", "protocol": 1 }))
 }
 
 // get a file by name
-pub async fn api_get_file(
+pub async fn get_file(
     // get current database handle (needed to see if another process has a lock)
     State(db): State<Arc<Mutex<Connection>>>,
     // get path to the file
@@ -30,20 +30,20 @@ pub async fn api_get_file(
 
     let connection = db.lock().unwrap();
 
-    match database::read_file(&connection, &file_path) {
+    match database::db_read_file(&connection, &file_path) {
         Some(text) => Ok(text),
         None => Err(StatusCode::NOT_FOUND),
     }
 }
 
 // upload a new or changed file
-pub async fn api_put_file(
+pub async fn put_file(
     State(db): State<Arc<Mutex<Connection>>>,
     Path(file_path): Path<String>,
     headers: HeaderMap,
     content: String,
 ) -> Result<Json<Value>, StatusCode> {
-    // check safe path
+    // check safe API path
     if !is_safe_path(&file_path) {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -53,9 +53,9 @@ pub async fn api_put_file(
     let base_revision: i64 = text.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
 
     let mut connection = db.lock().unwrap();
-    match database::write_file(&mut connection, &file_path, base_revision, &content) {
-        Upload::Stored(revision) => Ok(Json(json!({ "rev": revision }))),
-        Upload::Refused => Err(StatusCode::CONFLICT),
+    match database::db_write_file(&mut connection, &file_path, base_revision, &content) {
+        DatabaseUploadOutcome::Stored(revision) => Ok(Json(json!({ "rev": revision }))),
+        DatabaseUploadOutcome::Refused => Err(StatusCode::CONFLICT),
     }
 }
 
@@ -67,16 +67,16 @@ pub struct CurrentRevisionNumber {
 }
 
 /// get changes since the CurrentRevisionNumber
-pub async fn api_get_changes(
+pub async fn get_status(
     State(db): State<Arc<Mutex<Connection>>>,
     Query(query): Query<CurrentRevisionNumber>,
-) -> Json<Changes> {
+) -> Json<DatabaseStatus> {
     let mut connection = db.lock().unwrap();
-    Json(database::list_changes(&mut connection, query.since))
+    Json(database::db_get_status(&mut connection, query.since))
 }
 
 // delete a file
-pub async fn api_delete_file(
+pub async fn delete_file(
     State(db): State<Arc<Mutex<Connection>>>,
     Path(file_path): Path<String>,
     headers: HeaderMap,
@@ -91,10 +91,10 @@ pub async fn api_delete_file(
     let base_revision: i64 = text.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
 
     let mut connection = db.lock().unwrap();
-    match database::delete_file(&mut connection, &file_path, base_revision) {
-        Delete::Deleted(revision) => Ok(Json(json!({ "rev": revision }))),
-        Delete::NotFound => Err(StatusCode::NOT_FOUND),
-        Delete::Refused => Err(StatusCode::CONFLICT),
+    match database::db_delete_file(&mut connection, &file_path, base_revision) {
+        DatabaseDeleteOutcome::Deleted(revision) => Ok(Json(json!({ "rev": revision }))),
+        DatabaseDeleteOutcome::NotFound => Err(StatusCode::NOT_FOUND),
+        DatabaseDeleteOutcome::Refused => Err(StatusCode::CONFLICT),
     }
 }
 
