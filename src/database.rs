@@ -60,6 +60,80 @@ pub fn db_open(database_folder: &str) -> Connection {
     db
 }
 
+// get current database schema
+// relevant if database structure updated in future
+pub fn get_schema_version(db: &Connection) -> u16 {
+    let schema_version:u16 = db.query_row(
+        "PRAGMA user_version;",
+        [],
+        |row| row.get(0),        
+    )
+    .unwrap();
+
+    schema_version
+}
+
+
+// Get changes since a certain revision number
+/// Format of reply, containing
+/// - the newest revision number
+/// - the list of changes
+/// NB: actual changes will have to be gotten later with api_get_file
+#[derive(Debug, PartialEq, Serialize)]
+pub struct DatabaseStatus {
+    pub newest: i64,
+    pub changes: Vec<DatabaseChange>,
+}
+
+/// An individual change
+#[derive(Debug, PartialEq, Serialize)]
+pub struct DatabaseChange {
+    pub path: String,
+    pub rev: i64,
+    pub deleted: bool,
+}
+
+/// The actual function
+pub fn db_get_status(db: &mut Connection, since: i64) -> DatabaseStatus {
+    // Sets SQL BEGIN without IMMEDIATE
+    // Ensures consistency in read state throughout
+    let transaction = db.transaction().unwrap();
+
+    // get the latest revision number
+    // return 0 if empty
+    let latest_revision: i64 = transaction
+        .query_row("SELECT coalesce(max(revision_number), 0) FROM manifest;", [], |row| row.get(0))
+        .unwrap();
+
+    // all changes after the devices current state (since)
+    let changes: Vec<DatabaseChange> = transaction.prepare(
+        "SELECT file_path, revision_number, is_deleted
+              FROM manifest
+              WHERE revision_number >?1
+              ORDER BY revision_number;")
+        .unwrap()
+        // map each row of the returned SQL table to the Change struct
+        .query_map([since], |row| {
+            Ok(DatabaseChange {
+                path: row.get(0)?,
+                rev: row.get(1)?,
+                deleted: row.get(2)?,
+            })
+        })
+        .unwrap()
+        .map(|change| change.unwrap())
+        // collect the individual Change(s) into a vector of Change(s)
+        .collect();
+
+    // return all as a Changes
+    DatabaseStatus {
+        newest: latest_revision,
+        changes
+    }
+
+}
+
+
 // Read file from the database
 // for a UTF8, the row contains the file contents and its metadata
 // for a binary file, the row contains the metadata and a pointer to where the file is stored on disk
@@ -149,66 +223,9 @@ pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, c
     DatabaseUploadOutcome::Stored(new_revision)
 }
 
-// Get changes since a certain revision number
-/// Format of reply, containing
-/// - the newest revision number
-/// - the list of changes
-/// NB: actual changes will have to be gotten later with api_get_file
-#[derive(Debug, PartialEq, Serialize)]
-pub struct DatabaseStatus {
-    pub newest: i64,
-    pub changes: Vec<DatabaseChange>,
-}
 
-/// An individual change
-#[derive(Debug, PartialEq, Serialize)]
-pub struct DatabaseChange {
-    pub path: String,
-    pub rev: i64,
-    pub deleted: bool,
-}
-
-/// The actual function
-pub fn db_get_status(db: &mut Connection, since: i64) -> DatabaseStatus {
-    // Sets SQL BEGIN without IMMEDIATE
-    // Ensures consistency in read state throughout
-    let transaction = db.transaction().unwrap();
-
-    // get the latest revision number
-    // return 0 if empty
-    let latest_revision: i64 = transaction
-        .query_row("SELECT coalesce(max(revision_number), 0) FROM manifest;", [], |row| row.get(0))
-        .unwrap();
-
-    // all changes after the devices current state (since)
-    let changes: Vec<DatabaseChange> = transaction.prepare(
-        "SELECT file_path, revision_number, is_deleted
-              FROM manifest
-              WHERE revision_number >?1
-              ORDER BY revision_number;")
-        .unwrap()
-        // map each row of the returned SQL table to the Change struct
-        .query_map([since], |row| {
-            Ok(DatabaseChange {
-                path: row.get(0)?,
-                rev: row.get(1)?,
-                deleted: row.get(2)?,
-            })
-        })
-        .unwrap()
-        .map(|change| change.unwrap())
-        // collect the individual Change(s) into a vector of Change(s)
-        .collect();
-
-    // return all as a Changes
-    DatabaseStatus {
-        newest: latest_revision,
-        changes
-    }
-
-}
-
-// Delete a row in the database
+// Delete a file in the database
+// NB: does not actually delete the file, just marks it as deleted and advances the db revision
 /// enum for delete outcomes
 #[derive(Debug, PartialEq)]
 pub enum DatabaseDeleteOutcome {
@@ -257,17 +274,6 @@ pub fn db_delete_file(db: &mut Connection, file_path: &str, base_revision: i64) 
 
     // 6. Return success
     DatabaseDeleteOutcome::Deleted(new_revision)
-}
-
-pub fn get_schema_version(db: &Connection) -> u16 {
-    let schema_version:u16 = db.query_row(
-        "PRAGMA user_version;",
-        [],
-        |row| row.get(0),        
-    )
-    .unwrap();
-
-    schema_version
 }
 
 // function to get the current revision of a file

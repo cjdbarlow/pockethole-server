@@ -25,6 +25,24 @@ pub async fn about() -> Json<Value> {
     Json(json!({ "name": "porthole", "protocol": 1 }))
 }
 
+
+// get changes since a certain revision
+/// declare a named int, which gives that revision number
+#[derive(Deserialize)]
+pub struct CurrentRevisionNumber {
+    since: i64,
+}
+
+/// get changes since the CurrentRevisionNumber
+pub async fn get_status(
+    State(state): State<PortholeState>,
+    Query(query): Query<CurrentRevisionNumber>,
+) -> Json<DatabaseStatus> {
+    let mut connection = state.db.lock().unwrap();
+    Json(database::db_get_status(&mut connection, query.since))
+}
+
+
 // get a file by name
 pub async fn get_file(
     // get current database handle (needed to see if another process has a lock)
@@ -103,22 +121,6 @@ pub async fn put_file(
         DatabaseUploadOutcome::Stored(revision) => Ok(Json(json!({ "rev": revision }))),
         DatabaseUploadOutcome::Refused => Err(StatusCode::CONFLICT),
     }
-}
-
-// get changes since a certain revision
-/// declare a named int, which gives that revision number
-#[derive(Deserialize)]
-pub struct CurrentRevisionNumber {
-    since: i64,
-}
-
-/// get changes since the CurrentRevisionNumber
-pub async fn get_status(
-    State(state): State<PortholeState>,
-    Query(query): Query<CurrentRevisionNumber>,
-) -> Json<DatabaseStatus> {
-    let mut connection = state.db.lock().unwrap();
-    Json(database::db_get_status(&mut connection, query.since))
 }
 
 // delete a file
