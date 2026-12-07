@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::database::{self, DatabaseDeleteOutcome};
 use crate::database::DatabaseStatus;
-use crate::database::DatabaseUploadOutcome;
+use crate::database::DatabaseWriteOutcome;
 use crate::files::{classify_file, save_attachment, FileContent};
 
 // Database status shared by API handlers
@@ -58,7 +58,7 @@ pub async fn get_file(
     let connection = state.db.lock().unwrap();
 
     match database::db_read_file(&connection, &file_path) {
-        Some(text) => Ok(text),
+        Some(record) => Ok(record.file_content.expect("placeholder until binary download read")),
         None => Err(StatusCode::NOT_FOUND),
     }
 }
@@ -118,8 +118,8 @@ pub async fn put_file(
     let mut connection = state.db.lock().unwrap();
     //// check outcome
     match database::db_write_file(&mut connection, &file_path, base_revision, &content,) {
-        DatabaseUploadOutcome::Stored(revision) => Ok(Json(json!({ "rev": revision }))),
-        DatabaseUploadOutcome::Refused => Err(StatusCode::CONFLICT),
+        DatabaseWriteOutcome::Stored(revision) => Ok(Json(json!({ "rev": revision }))),
+        DatabaseWriteOutcome::Refused => Err(StatusCode::CONFLICT),
     }
 }
 
