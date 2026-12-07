@@ -4,6 +4,7 @@ use axum::{Json};
 use axum::extract::{Path, State, Query};
 use axum::http::{HeaderMap, StatusCode};
 use axum::body::Bytes;
+use axum::response::{IntoResponse, Response};
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 use serde::Deserialize;
@@ -11,7 +12,7 @@ use serde::Deserialize;
 use crate::database::{self, DatabaseDeleteOutcome};
 use crate::database::DatabaseStatus;
 use crate::database::DatabaseWriteOutcome;
-use crate::files::{classify_file, save_attachment, FileContent};
+use crate::files::{FileContent, classify_file, read_attachment, save_attachment};
 
 // Database status shared by API handlers
 #[derive(Clone)]
@@ -45,22 +46,45 @@ pub async fn get_status(
 
 // get a file by name
 pub async fn get_file(
-    // get current database handle (needed to see if another process has a lock)
     State(state): State<PortholeState>,
-    // get path to the file
-    Path(file_path): Path<String>, ) -> Result<String, StatusCode> {
+    Path(file_path): Path<String>, ) -> Result<Response, StatusCode> {
 
-     // check safe path
+    //// check safe path
     if !is_safe_path(&file_path) {
         return Err(StatusCode::BAD_REQUEST);
     }       
 
-    let connection = state.db.lock().unwrap();
+    // 1. Read the database record as a single transaction (lock not maintained)
+    let record = {
+        let connection = state.db.lock().unwrap();
+        database::db_read_file(&connection, &file_path)
+    };
 
-    match database::db_read_file(&connection, &file_path) {
-        Some(record) => Ok(record.file_content.expect("placeholder until binary download read")),
-        None => Err(StatusCode::NOT_FOUND),
+    //// Error out if file missing or deleted (removes optional from record)
+    let record = record.ok_or(StatusCode::NOT_FOUND)?;
+
+    // 2. handle each side
+    let file_content = if record.is_binary {
+        // if binary, get the file if it exists and read it via hash
+        let hash = &record.file_hash
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+
+        FileContent::Binary(read_attachment(&state.attachments_folder, hash))
+    
+    } else {
+        // otherwise read the string directly
+        let file_content = record.file_content
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+
+        FileContent::Utf8(file_content)
+    };
+
+    // 3. send the file back
+    match file_content {
+        FileContent::Utf8(text) => Ok(text.into_response()),
+        FileContent::Binary(bytes) => Ok(bytes.into_response()),
     }
+
 }
 
 // upload a new or changed file

@@ -88,6 +88,14 @@ pub fn save_attachment(attachments_folder: &std::path::Path, file_bytes: &[u8]) 
     return hash
 }
 
+// function to read an attachment
+pub fn read_attachment(attachments_folder: &std::path::Path, file_hash: &str) -> Vec<u8> {
+    std::fs::read(&attachments_folder.join(&file_hash))
+    .unwrap_or_else(
+        |e|
+        panic!("Failed to read file: {file_hash}: {e}"))
+}
+
 // Tests
 #[cfg(test)]
 mod tests {
@@ -205,6 +213,19 @@ use super::*;
         // check there is only one file there
         let file_count = std::fs::read_dir(tmp_path).unwrap().count();
         assert_eq!(file_count, 1);
+
+    }
+
+    #[test]
+    fn test_read_attachment_reads_file() {
+        // replicate the write part of the save_attachment test
+        let file = b"\x89PNG map to atlantis";
+        let tmp_path = std::env::temp_dir().join("porthole").join("readtest1");
+        let _ = std::fs::remove_dir_all(&tmp_path);
+        let hash = save_attachment(&tmp_path, file);
+
+        // check that read_attachment gives back the same bytes as were written
+        assert_eq!(read_attachment(&tmp_path, &hash), file);
 
     }
 
