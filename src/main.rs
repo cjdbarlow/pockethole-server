@@ -7,6 +7,7 @@ use axum::extract::DefaultBodyLimit;
 mod database;
 mod api;
 mod files;
+mod auth;
 
 #[tokio::main]
 async fn main() {
