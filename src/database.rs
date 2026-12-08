@@ -11,25 +11,54 @@ fn init_database(db: &Connection) {
     match get_db_schema_version {
         // If no current tables, then create them and advance the schema number
         0 => {
-            // files table contains all file content as well as revision history
-            // manifest is a smaller, subset table that just lists the file path and the latest revision number
             db.execute_batch(
                 "
+                -- files table contains, for all files:
+                    -- the location in the synced folder (file_path)
+                    -- all revisions of that file
+                    -- whether the file has now been deleted
+                    -- the time the file was created (or updated) in created_at
+                -- for utf8 text files (is_binary 0):
+                    -- the text of the file in file_content
+                -- for all other files (is_binary 1)
+                    -- the hash of the content in file_hash
+                    -- (this hash also defines the name of the file on the server, and prevents duplicate files being synced twice)
+
                 BEGIN;
                 CREATE TABLE IF NOT EXISTS files (
-                revision_number INTEGER PRIMARY KEY AUTOINCREMENT,
-                file_path       TEXT NOT NULL,
-                file_content    TEXT,
-                file_hash       TEXT,
-                is_binary       INTEGER NOT NULL DEFAULT 0,
-                is_deleted      INTEGER NOT NULL DEFAULT 0,
-                created_at      TEXT NOT NULL
+                    revision_number INTEGER PRIMARY KEY AUTOINCREMENT,
+                    file_path       TEXT NOT NULL,
+                    file_content    TEXT,
+                    file_hash       TEXT,
+                    is_binary       INTEGER NOT NULL DEFAULT 0,
+                    is_deleted      INTEGER NOT NULL DEFAULT 0,
+                    created_at      TEXT NOT NULL
                 );
                 
+                -- manifest table is a subset of files, which keeps a list of the most recent version of each file
                 CREATE TABLE IF NOT EXISTS manifest (
-                file_path       TEXT PRIMARY KEY,
-                revision_number INTEGER NOT NULL,
-                is_deleted      INTEGER NOT NULL DEFAULT 0
+                    file_path       TEXT PRIMARY KEY,
+                    revision_number INTEGER NOT NULL,
+                    is_deleted      INTEGER NOT NULL DEFAULT 0
+                );
+
+                -- devices lists for all synced devices
+                -- device_id is fixed for each device, which means the name can change
+                -- device_name is a pretty name for each device
+                CREATE TABLE IF NOT EXISTS devices (
+                    device_id       INTEGER PRIMARY KEY,
+                    device_name     TEXT NOT NULL UNIQUE,
+                    token_hash      TEXT NOT NULL UNIQUE,
+                    created_at      TEXT NOT NULL,
+                    last_seen_at    TEXT
+                );
+
+                -- pairing_codes lists codes generated to pair a new device to the server
+                -- only one code can exist for a device at a time
+                CREATE TABLE IF NOT EXISTS pairing_codes (
+                    code_hash       TEXT PRIMARY KEY,
+                    device_name     TEXT NOT NULL UNIQUE,
+                    expires_at      TEXT NOT NULL
                 );
                 
                 PRAGMA user_version = 1;
@@ -311,6 +340,24 @@ pub fn db_get_file_current_revision(db: &Connection, file_path: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_all_tables_exist() {
+        let db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        let tables: Vec<String> = db
+            .prepare("SELECT name FROM sqlite_master
+                    WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                    ORDER BY name;")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|name| name.unwrap())
+            .collect();
+
+        assert_eq!(tables, vec!["devices", "files", "manifest", "pairing_codes"]);
+    }
 
     #[test]
     fn test_read_file_returns_none_if_file_missing() {
