@@ -19,6 +19,8 @@ use crate::files::{FileContent, classify_file, read_attachment, save_attachment}
 pub struct PortholeState {
     pub db: Arc<Mutex<Connection>>,
     pub attachments_folder: std::path::PathBuf,
+    pub pair_limit_time: u8,
+    pub pair_limit_count: u8
 }
 
 // Endpoints

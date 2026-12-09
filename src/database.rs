@@ -3,7 +3,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use crate::files::{FileContent, hash_bytes};
 
-// Database functions
+// # Database Setup and Access
+// function to initialise a database on first run
 fn init_database(db: &Connection) {
     // check the current database number
     let get_db_schema_version:u16 = get_schema_version(db);
@@ -89,8 +90,8 @@ pub fn db_open(database_folder: &str) -> Connection {
     db
 }
 
-// get current database schema
-// relevant if database structure updated in future
+// Get current database schema
+//// relevant if database structure updated in future
 pub fn get_schema_version(db: &Connection) -> u16 {
     let schema_version:u16 = db.query_row(
         "PRAGMA user_version;",
@@ -103,6 +104,56 @@ pub fn get_schema_version(db: &Connection) -> u16 {
 }
 
 
+// # Authentication functions
+
+// Save the (hashed) device pairing code to the database
+// And the time window that allows one (1) device to pair within
+// the time specified by PAIR_LIMIT_TIME
+#[derive(Debug, PartialEq)]
+pub enum DatabasePairOutcome {
+    CodeSaved,
+    DeviceNameInUse,
+}
+
+pub fn db_write_pairing_code(db: &mut Connection, device_name: &str, code_hash: &str, pair_limit_time: u8) -> DatabasePairOutcome {
+    // 0. claim the database before reading, as in db_write_file
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+
+    // 1. Refuse pairing if the device (name) is taken
+    // Check in the devices table for that device name
+    // If so is is, return and do not pair
+    let devices_with_name: i64 = transaction
+        .query_row("SELECT count(*)
+                        FROM devices
+                        WHERE device_name = ?1;",
+                [device_name], |row| row.get(0))
+        .unwrap();
+
+    if devices_with_name > 0 {
+        return DatabasePairOutcome::DeviceNameInUse;
+    }
+
+    // 2. If this device is not already paired (i.e. in devices table),
+    // remove any previous failed pairing attempts from the pairing_codes table
+    transaction.execute("DELETE FROM pairing_codes
+                            WHERE device_name = ?1;",
+                        [device_name])
+                        .unwrap();
+
+    // 3. Then save the new pairing, valid for PORTHOLE_PAIR_LIMIT_MINUTES minutes
+    let expiry = format!("+{pair_limit_time} minutes");
+
+    transaction.execute("INSERT INTO pairing_codes (code_hash, device_name, expires_at)
+                            VALUES (?1, ?2, datetime('now', ?3));",
+                        (code_hash, device_name, expiry)).unwrap();
+
+    // 4. Commit and return success
+    transaction.commit().unwrap();
+    DatabasePairOutcome::CodeSaved
+}
+
+
+// # Routine access functions
 // Get changes since a certain revision number
 /// Format of reply, containing
 /// - the newest revision number
@@ -161,7 +212,6 @@ pub fn db_get_status(db: &mut Connection, since: i64) -> DatabaseStatus {
     }
 
 }
-
 
 // Read file from the database
 // Will be returned as either
@@ -782,5 +832,80 @@ mod tests {
         assert_eq!(db_get_file_current_revision(&db, "inbox.org"), 2);       
     }
 
+    #[test]
+    fn test_new_pairing_code_creates_entry() {
+        // open db
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
 
+        // request new device code and check the reply works
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+
+        // check the row actally exists
+        let count: i64 = db.query_row(
+            "SELECT count(*)
+                FROM pairing_codes
+                WHERE device_name = 'hal' AND code_hash = 'notarealhash'",
+            [], |row| row.get(0)).unwrap();
+        
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn test_update_pairing_code_creates_one_entry_with_new_hash() {
+        // open db
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // request new device code and check the reply works
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+
+        // check the row actally exists
+        let count: i64 = db.query_row(
+            "SELECT count(*)
+                FROM pairing_codes
+                WHERE device_name = 'hal' AND code_hash = 'notarealhash'",
+            [], |row| row.get(0)).unwrap();
+        
+        assert_eq!(count, 1);
+
+        // request new device code and check the reply indicates created
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "alsonotarealhash", 30), DatabasePairOutcome::CodeSaved);
+
+        // check that only one row exists
+        let count: i64 = db.query_row(
+            "SELECT count(*)
+                FROM pairing_codes
+                WHERE device_name = 'hal'",
+            [], |row| row.get(0))
+            .unwrap();
+        
+        assert_eq!(count, 1);
+
+        // check that the hash is the new one
+        let hash: String = db.query_row(
+            "SELECT code_hash
+                FROM pairing_codes
+                WHERE device_name = 'hal'",
+            [], |row| row.get(0))
+            .unwrap();
+
+        assert_eq!(hash, "alsonotarealhash");
+
+    }
+
+    #[test]
+    fn test_pairing_code_will_not_duplicate_devices() {
+        // open db
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // create a row in the devices database so we have an existing entry
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                        VALUES ('hal', 'notarealhash', datetime('now'))",
+                    []).unwrap();        
+        
+        // create a new pairing code
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "alsonotarealhash", 30), DatabasePairOutcome::DeviceNameInUse);
+    }
 }

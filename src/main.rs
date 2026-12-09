@@ -15,21 +15,43 @@ async fn main() {
     // TODO make these user settable
     //// Port for server (default :9090 if not set)
     let listen = std::env::var("PORTHOLE_LISTEN").unwrap_or(String::from("127.0.0.1:9090"));
+    
     //// Data folder (default /data if not set)
     ////// Contains sqlite database as porthole.db
     ////// Contains /attachments to store content of files that do not contain utf8 text
     let database_folder = std::env::var("PORTHOLE_DATA").unwrap_or(String::from("data"));
+    
     ////// Maximum size of attachment that is accepted by server
-    ////// Expect integer in megabytes (default 20mb if not set)
+    ////// Expect integer in megabytes (default 20mb if not set, must be at least 2)
     let max_upload_mb: usize = std::env::var("PORTHOLE_MAX_UPLOAD_MB")
         .unwrap_or(String::from("20"))
         .parse()
-        .expect("PORTHOLE_MAX_UPLOAD_MB must be a whole number");   
+        .ok()
+        .filter(|n| *n >= 2)
+        .expect("PORTHOLE_MAX_UPLOAD_MB must be a whole number, and at least 2.");
+
+    // Time that a pairing code remains valid
+    let pair_limit_time: u8 = std::env::var("PORTHOLE_PAIR_LIMIT_MINUTES")
+        .unwrap_or(String::from("30"))
+        .parse()
+        .ok()
+        .filter(|n| *n >= 5)
+        .expect("PORTHOLE_PAIR_LIMIT_MINUTES must be a whole number between 5 and 255");
+
+    // Number of pair attempts before the server makes the code invalid
+    let pair_limit_count: u8 = std::env::var("PORTHOLE_PAIR_LIMIT_COUNT")
+        .unwrap_or(String::from("50"))
+        .parse()
+        .ok()
+        .filter(|n| *n >= 10)
+        .expect("PORTHOLE_PAIR_LIMIT_COUNT must be a whole number between 10 and 255");
 
     // Set database state to hand to the endpoints
     let state = api::PortholeState {
         db: Arc::new(Mutex::new(database::db_open(&database_folder))),
         attachments_folder: std::path::Path::new(&database_folder).join("attachments"),
+        pair_limit_time,
+        pair_limit_count,
     };
 
     // Endpoints
