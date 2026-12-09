@@ -40,6 +40,17 @@ pub fn generate_pairing_code() -> String {
     code
 }
 
+// function to standardise the formatting of a pairing code so that all versions will get the same hash
+pub fn standardise_pairing_code(code: &str) -> String {
+    // take code, filter out hypens and spaces, and then return it in full caps
+    code
+    .chars()
+    .filter(|c| *c != '-')
+    .filter(|c| *c != ' ')
+    .collect::<String>()
+    .to_uppercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,4 +103,32 @@ mod tests {
         // check there are 100 of them
         assert_eq!(codes.len(), 100);
      }
+
+    #[test]
+    fn test_pairing_codes_have_correct_length () {
+        let code = generate_pairing_code();
+
+        assert_eq!(standardise_pairing_code(&code).len(), 12);
+    }
+
+    #[test]
+    fn test_pairing_code_works_with_hyphens () {
+        let code_out = "KQMTBXDFPLRW";
+
+        assert_eq!(standardise_pairing_code("kqmt-bxdf-plrw"), code_out);
+    }
+
+    #[test]
+    fn test_pairing_code_works_with_spaces () {
+        let code_out = "KQMTBXDFPLRW";
+
+        assert_eq!(standardise_pairing_code("kqmt bxdf plrw"), code_out);
+    }
+
+    #[test]
+    fn test_pairing_code_works_with_wack_capitalisation () {
+        let code_out = "KQMTBXDFPLRW";
+
+        assert_eq!(standardise_pairing_code("KQMt bXDf plrW"), code_out);
+    }
 }
