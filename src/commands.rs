@@ -5,6 +5,8 @@ use axum::extract::DefaultBodyLimit;
 
 use crate::api;
 use crate::database;
+use crate::auth;
+use crate::files;
 
 // Functions that define the arguments called to porthole-server
 pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pair_limit_time: u8, pair_limit_count: u8) {
@@ -30,6 +32,29 @@ pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pa
 
     // Wait for requests until stopped.
     axum::serve(listener, app).await.unwrap();
+}
+
+// Generate a one-time code for pairing a new device
+pub fn pair(database_folder: &str, device_name: Option<&String>, pair_limit_time: u8) {
+    // Stop if a name argument was not given
+    let Some(device_name) = device_name else {
+        println!("Oh no! Pairing requires a device name. Usage: porthole-server pair NAME");
+        return;
+    };
+
+    // Otherwise, generate a code, standardise it (hash the version without -, but send it back with -) and hash it
+    let code = auth::generate_pairing_code();
+    let code_hash = files::hash_bytes(auth::standardise_pairing_code(&code).as_bytes());
+
+    // open db
+    let mut db = database::db_open(database_folder);
+
+    match database::db_write_pairing_code(&mut db, device_name, &code_hash, pair_limit_time) {
+        database::DatabasePairOutcome::CodeSaved =>
+            println!("Pairing code for {device_name}: {code}\nValid for {pair_limit_time} minutes."),
+        database::DatabasePairOutcome::DeviceNameInUse =>
+            println!("A device called {device_name} is already paired. Unpair it with `porthole-server unpair {device_name}` first."),
+    }
 }
 
 
