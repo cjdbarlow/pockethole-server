@@ -152,6 +152,51 @@ pub fn db_write_pairing_code(db: &mut Connection, device_name: &str, code_hash: 
     DatabasePairOutcome::CodeSaved
 }
 
+// redeem pairing code
+// device hands in a pairing code and receieves an authentication code back
+#[derive(Debug, PartialEq)]
+pub enum DatabaseRedeemOutcome {
+    Paired(String),   // returns with the device's name
+    PairingCodeInvalid,
+}
+
+pub fn db_redeem_pairing_code(db: &mut Connection, code_hash: &str, token_hash: &str) -> DatabaseRedeemOutcome {
+    // 0. claim the database
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+
+    // 1. Clean up expired codes
+    transaction.execute("DELETE FROM pairing_codes
+                              WHERE expires_at <= datetime('now');",
+                        [])
+                .unwrap();
+
+    // 2. Punch the ticket for a pairing code:
+    // - returns the device name for that code
+    // - removes that code from pairing_codes so it can't be redeemed again
+    let Some(device_name): Option<String> = transaction
+        .query_row("DELETE FROM pairing_codes
+                        WHERE code_hash = ?1
+                        RETURNING device_name;",
+                [code_hash], |row| row.get(0))
+        .optional()
+        .unwrap()
+    // handle the Option case where there was no device name by saying code was invalid
+    else {
+        transaction.commit().unwrap();
+        return DatabaseRedeemOutcome::PairingCodeInvalid;
+    };
+
+    // 3. Add the device to the approved devices list
+    transaction.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                            VALUES (?1, ?2, datetime('now'));",
+                        (&device_name, token_hash))
+                .unwrap();
+
+    // 4. Commit and return the paired device name
+    transaction.commit().unwrap();
+    DatabaseRedeemOutcome::Paired(device_name)
+
+}
 
 // # Routine access functions
 // Get changes since a certain revision number
@@ -907,5 +952,81 @@ mod tests {
         
         // create a new pairing code
         assert_eq!(db_write_pairing_code(&mut db, "hal", "alsonotarealhash", 30), DatabasePairOutcome::DeviceNameInUse);
+    }
+
+    #[test]
+    fn test_valid_code_pairs_device() {
+        // open db and save a pairing code for a device
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+
+        // check that the device is paired
+        assert_eq!(db_redeem_pairing_code(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::Paired(String::from("hal")));
+
+        // check that the token hash for that device is corret
+        let token_hash: String = db.query_row(
+            "SELECT token_hash
+                FROM devices
+                WHERE device_name = 'hal'",
+            [],
+            |row| row.get(0))
+        .unwrap();
+
+        assert_eq!(token_hash, "notarealtoken");
+
+        // check the code has gone from pairing_codes and can no longer be used for pairing
+        let codes: i64 = db.query_row(
+            "SELECT count(*)
+                FROM pairing_codes",
+                [],
+            |row| row.get(0))
+            .unwrap();
+
+        assert_eq!(codes, 0)
+    }
+
+    #[test]
+    fn test_invalid_code_does_not_pair() {
+        // open db and save a pairing code for a device
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+
+        // check that an invalid code will not work
+        assert_eq!(db_redeem_pairing_code(&mut db, "ALSOnotarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
+    }
+
+    #[test]
+    fn test_duplicate_code_fails_second_time() {
+        // open db and save a pairing code for a device
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+
+        // check that the device is paired
+        assert_eq!(db_redeem_pairing_code(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::Paired(String::from("hal")));
+
+       // check that pairing again fails
+        assert_eq!(db_redeem_pairing_code(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
+
+    }
+
+    #[test]
+    fn test_expired_code_fails() {
+        // open db and save a pairing code for a device
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+
+        // manually move the expiry time because i don't want to wait minutes
+        db.execute_batch("UPDATE pairing_codes
+                             SET expires_at = datetime('now', '-1 minutes')
+                             WHERE device_name = 'hal';")
+        .unwrap();
+
+       // check that pairing fails
+        assert_eq!(db_redeem_pairing_code(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
+
     }
 }
