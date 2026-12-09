@@ -1,10 +1,8 @@
 // Libraries
-use axum::{routing::get, Router};
-use std::sync::{Arc, Mutex};
-use axum::extract::DefaultBodyLimit;
 
 // Source
 mod database;
+mod commands;
 mod api;
 mod files;
 mod auth;
@@ -50,48 +48,11 @@ async fn main() {
     // # Define server commands
     let args: Vec<String> = std::env::args().collect();
 
-    // program runs with porthole-server
-    // define the arguments that 
+    // define the arguments that porthole-server can be called with
     match args.get(1).map(|word| word.as_str()) {
-        // If called with start
-        Some("start") => {}
-        // For no command (or help), print the help page
-        _ => {
-            println!("Usage: porthole-server <command>
-
-    Commands:
-    start           Start the server
-    pair NAME       Make a one-time code to pair a device called NAME
-    devices         List paired devices
-    unpair NAME     Remove a device
-    unpair --all    Remove every device
-    help            Show this list"
-                    );
-            return;
-        }
+        // start the server
+        Some("start") => commands::start(&listen, &database_folder, max_upload_mb, pair_limit_time, pair_limit_count).await,
+        // if no argument supplied (or if you write help), bring up the help list
+        _ => commands::help(),
     }
-    
-    // # Database setup
-    // Set database state to hand to the endpoints
-    let state = api::PortholeState {
-        db: Arc::new(Mutex::new(database::db_open(&database_folder))),
-        attachments_folder: std::path::Path::new(&database_folder).join("attachments"),
-        pair_limit_time,
-        pair_limit_count,
-    };
-
-    // Endpoints
-    let app = Router::new()
-        .route("/v1/about", get(api::about))
-        .route("/v1/files/{*file_path}", get(api::get_file).put(api::put_file).delete(api::delete_file))
-        .route("/v1/changes", get(api::get_status))
-        .layer(DefaultBodyLimit::max(max_upload_mb * 1024 * 1024))
-        .with_state(state);
-
-    // Listener
-    let listener = tokio::net::TcpListener::bind(listen.as_str()).await.unwrap();
-    println!("Porthole listening on {listen}");
-
-    // Wait for requests until stopped.
-    axum::serve(listener, app).await.unwrap();
 }
