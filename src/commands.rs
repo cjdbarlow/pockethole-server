@@ -16,6 +16,7 @@ pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pa
         attachments_folder: std::path::Path::new(&database_folder).join("attachments"),
         pair_limit_time,
         pair_limit_count,
+        pair_attempt_count: Arc::new(tokio::sync::Mutex::new(0))
     };
 
     // Endpoints

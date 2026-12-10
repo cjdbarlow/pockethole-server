@@ -7,6 +7,7 @@ use axum::body::Bytes;
 use axum::response::{IntoResponse, Response};
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use serde::Deserialize;
 
 use crate::database::{self, DatabaseDeleteOutcome, DatabaseRedeemOutcome};
@@ -21,7 +22,8 @@ pub struct PortholeState {
     pub db: Arc<Mutex<Connection>>,
     pub attachments_folder: std::path::PathBuf,
     pub pair_limit_time: u8,
-    pub pair_limit_count: u8
+    pub pair_limit_count: u8,
+    pub pair_attempt_count: Arc<tokio::sync::Mutex<u8>>
 }
 
 // Endpoints
@@ -39,6 +41,7 @@ pub struct PairRequest {
 pub async fn pair_device(
         State(state): State<PortholeState>,
         Json(request): Json<PairRequest>) -> Result<Json<Value>, StatusCode> {
+
     // Keep pairing code and code hash
     let code_raw = request.code;
     let code_hash = hash_bytes(standardise_pairing_code(&code_raw).as_bytes());
@@ -48,8 +51,15 @@ pub async fn pair_device(
     let token_hash = hash_bytes(&token.as_bytes());
 
     // Connect to db, logging the hashes of the supplied code and token
-    let mut connection = state.db.lock().unwrap();
-    let outcome = database::db_redeem_pairing_code(&mut connection, &code_hash, &token_hash);
+    // (in its own block so the db lock is released before the sleep below)
+    let outcome = {
+        let mut connection = state.db.lock().unwrap();
+        database::db_redeem_pairing_code(&mut connection, &code_hash, &token_hash)
+    };
+
+
+    // Get count of consecutive wrong code entries
+    let mut count = state.pair_attempt_count.lock().await;
 
     // return outcome to client
     // -- if the pairing code was valid for that device name
@@ -57,10 +67,27 @@ pub async fn pair_device(
     // -- if the pairing code was invalid, then return a 401
     match outcome {
         DatabaseRedeemOutcome::Paired(device) => {
+            // reset pair attempt count
+            *count = 0;
+
+            // return the code
             Ok(Json(json!({ "name" : device,
                             "token": token })))
         }
         DatabaseRedeemOutcome::PairingCodeInvalid => {
+            // advance the wrong-code count
+            *count += 1;
+
+            // If wrong-code limit reached, cancel every outstanding code
+            if *count >= state.pair_limit_count {
+                let connection = state.db.lock().unwrap();
+                database::db_delete_all_pairing_codes(&connection);
+                *count = 0;
+            }
+
+            // wait 1s to limit how fast an actor could guess codes
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // say no
             Err(StatusCode::UNAUTHORIZED)
         }
     }

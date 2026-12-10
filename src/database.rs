@@ -198,6 +198,11 @@ pub fn db_redeem_pairing_code(db: &mut Connection, code_hash: &str, token_hash: 
 
 }
 
+// cancel every outstanding pairing code when too many wrong attempts
+pub fn db_delete_all_pairing_codes(db: &Connection) {
+    db.execute("DELETE FROM pairing_codes;", []).unwrap();
+}
+
 // # Routine access functions
 // Get changes since a certain revision number
 /// Format of reply, containing
@@ -1028,5 +1033,21 @@ mod tests {
        // check that pairing fails
         assert_eq!(db_redeem_pairing_code(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
 
+    }
+
+    #[test]
+    fn test_delete_all_pairing_codes_empties_table() {
+        // open db and save codes for two devices
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+        assert_eq!(db_write_pairing_code(&mut db, "marvin", "alsonotarealhash", 30), DatabasePairOutcome::CodeSaved);
+
+        // cancel every code
+        db_delete_all_pairing_codes(&db);
+
+        // check none are left
+        let codes: i64 = db.query_row("SELECT count(*) FROM pairing_codes", [], |row| row.get(0)).unwrap();
+        assert_eq!(codes, 0);
     }
 }
