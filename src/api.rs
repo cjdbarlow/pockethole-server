@@ -21,7 +21,6 @@ use crate::auth::{standardise_pairing_code, generate_device_token};
 pub struct PortholeState {
     pub db: Arc<Mutex<Connection>>,
     pub attachments_folder: std::path::PathBuf,
-    pub pair_limit_time: u8,
     pub pair_limit_count: u8,
     pub pair_attempt_count: Arc<tokio::sync::Mutex<u8>>
 }

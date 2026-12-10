@@ -51,7 +51,7 @@ async fn main() {
     // define the arguments that porthole-server can be called with
     match args.get(1).map(|word| word.as_str()) {
         // start the server
-        Some("start") => commands::start(&listen, &database_folder, max_upload_mb, pair_limit_time, pair_limit_count).await,
+        Some("start") => commands::start(&listen, &database_folder, max_upload_mb, pair_limit_count).await,
         // pair a new device
         Some("pair") => commands::pair(&database_folder, args.get(2), pair_limit_time),
         // if no argument supplied (or if you write help), bring up the help list
