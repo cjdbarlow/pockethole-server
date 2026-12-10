@@ -156,7 +156,7 @@ pub fn db_write_pairing_code(db: &mut Connection, device_name: &str, code_hash: 
 // device hands in a pairing code and receieves an authentication code back
 #[derive(Debug, PartialEq)]
 pub enum DatabaseRedeemOutcome {
-    Paired(String),   // returns with the device's name
+    Paired(String),   // device name
     PairingCodeInvalid,
 }
 

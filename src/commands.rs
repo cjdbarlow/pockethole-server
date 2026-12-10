@@ -1,5 +1,5 @@
 // Libraries
-use axum::{routing::get, Router};
+use axum::{routing::{get, post}, Router};
 use std::sync::{Arc, Mutex};
 use axum::extract::DefaultBodyLimit;
 
@@ -23,6 +23,7 @@ pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pa
         .route("/v1/about", get(api::about))
         .route("/v1/files/{*file_path}", get(api::get_file).put(api::put_file).delete(api::delete_file))
         .route("/v1/changes", get(api::get_status))
+        .route("/v1/pair", post(api::pair_device))
         .layer(DefaultBodyLimit::max(max_upload_mb * 1024 * 1024))
         .with_state(state);
 

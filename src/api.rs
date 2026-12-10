@@ -9,10 +9,11 @@ use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 
-use crate::database::{self, DatabaseDeleteOutcome};
+use crate::database::{self, DatabaseDeleteOutcome, DatabaseRedeemOutcome};
 use crate::database::DatabaseStatus;
 use crate::database::DatabaseWriteOutcome;
-use crate::files::{FileContent, classify_file, read_attachment, save_attachment};
+use crate::files::{FileContent, classify_file, read_attachment, save_attachment, hash_bytes};
+use crate::auth::{standardise_pairing_code, generate_device_token};
 
 // Database status shared by API handlers
 #[derive(Clone)]
@@ -28,6 +29,44 @@ pub async fn about() -> Json<Value> {
     Json(json!({ "name": "porthole", "protocol": 1 }))
 }
 
+
+// pair a device
+#[derive(Deserialize)]
+pub struct PairRequest {
+    code: String,
+}
+
+pub async fn pair_device(
+        State(state): State<PortholeState>,
+        Json(request): Json<PairRequest>) -> Result<Json<Value>, StatusCode> {
+    // Keep pairing code and code hash
+    let code_raw = request.code;
+    let code_hash = hash_bytes(standardise_pairing_code(&code_raw).as_bytes());
+
+    // Generate device token and token hash from random data
+    let token = generate_device_token();
+    let token_hash = hash_bytes(&token.as_bytes());
+
+    // Connect to db, logging the hashes of the supplied code and token
+    let mut connection = state.db.lock().unwrap();
+    let outcome = database::db_redeem_pairing_code(&mut connection, &code_hash, &token_hash);
+
+    // return outcome to client
+    // -- if the pairing code was valid for that device name
+    //     -- return the device name and the token
+    // -- if the pairing code was invalid, then return a 401
+    match outcome {
+        DatabaseRedeemOutcome::Paired(device) => {
+            Ok(Json(json!({ "name" : device,
+                            "token": token })))
+        }
+        DatabaseRedeemOutcome::PairingCodeInvalid => {
+            Err(StatusCode::UNAUTHORIZED)
+        }
+    }
+
+
+}
 
 // get changes since a certain revision
 /// declare a named int, which gives that revision number
