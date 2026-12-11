@@ -227,6 +227,36 @@ pub fn db_find_device(db: &mut Connection, token_hash: &str) -> Option<i64> {
     Some(device_id)
 }
 
+// Return list of devices
+//// struct for an individual device
+#[derive(Debug, PartialEq)]
+pub struct Device {
+    pub name: String,
+    pub created_at: String,
+    pub last_seen_at: Option<String>,
+}
+
+pub fn db_get_device_list(db: &mut Connection) -> Vec<Device> {
+    // return list of all current devices
+    db.prepare(
+        "SELECT device_name, created_at, last_seen_at
+              FROM devices
+              ORDER BY created_at;")
+        .unwrap()
+        // map each row of the returned SQL table to a device
+        .query_map([], |row| {
+            Ok(Device {
+                name: row.get(0)?,
+                created_at: row.get(1)?,
+                last_seen_at: row.get(2)?,
+            })
+        })
+        .unwrap()
+        .map(|device| device.unwrap())
+        // collect the individual devices into a vector
+        .collect()
+}
+
 pub fn db_remove_device(db: &mut Connection, device_name: &str) -> Option<String> {
     // Delete the device if it exists, and return its name
     // Return None if there was no device by that name
@@ -725,6 +755,37 @@ mod tests {
                     ],
                 }
         );
+    }
+
+    #[test]
+    fn test_get_device_list_gets_devices() {
+        // open db and add two devices
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at, last_seen_at)
+                        VALUES ('hal', 'notarealhash', '2026-10-01 10:00:00', '2026-11-01 10:00:00')",
+                    []).unwrap();
+        // this one also texts that the missing 'last seen' is handled
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                        VALUES ('dave', 'alsonotarealhash', '2026-12-02 10:00:00')",
+                    []).unwrap();
+
+        // write expected output
+        let expected_output = vec![
+            Device {
+                name: String::from("hal"),
+                created_at: String::from("2026-10-01 10:00:00"),
+                last_seen_at: Some(String::from("2026-11-01 10:00:00")),
+            },
+            Device {
+                name: String::from("dave"),
+                created_at: String::from("2026-12-02 10:00:00"),
+                last_seen_at: None,
+            },
+        ];
+
+        // test
+        assert_eq!(db_get_device_list(&mut db), expected_output);
     }
 
     #[test]
