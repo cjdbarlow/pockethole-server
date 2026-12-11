@@ -3,7 +3,7 @@ use axum::{routing::{get, post}, Router};
 use std::sync::{Arc, Mutex};
 use axum::extract::DefaultBodyLimit;
 
-use crate::api;
+use crate::{api, database::db_remove_all_devices};
 use crate::database;
 use crate::auth;
 use crate::files;
@@ -71,20 +71,46 @@ pub fn pair(database_folder: &str, device_name: Option<&String>, pair_limit_time
 
 // unpair a named device
 pub fn unpair(database_folder: &str, device_name: Option<&String>) {
-    // Stop if a name argument was not given
-    let Some(device_name) = device_name else {
-        println!("Unpairing requires a device name. Usage: porthole-server unpair NAME");
-        return;
-    };
+    // Match argument
+    match device_name.map(|word| word.as_str()) {
+        // If contains --all, them remove all paired devices
+        Some("--all") => {
+            // confirm first
+            println!("Are you sure you want to unpair all devices? Type yes to continue:");
 
-    // open db
-    let mut db = database::db_open(database_folder);
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer).unwrap();
 
-    match database::db_remove_device(&mut db, device_name) {
-        Some(_) =>
-            println!("Unpaired {device_name}."),
-        None =>
-            println!("Unpairing failed. No device called {device_name} is paired."),
+            // anything other than yes (in any capitalisation) cancels
+            if !answer.trim().eq_ignore_ascii_case("yes") {
+                println!("Cancelled. No devices were unpaired.");
+                return;
+            }
+            
+            // open db
+            let mut db = database::db_open(database_folder);            
+
+            // remove all devices
+            let devices_removed = db_remove_all_devices(&mut db);
+            println!("Unpaired {devices_removed} devices.")
+        }
+        // If a valid device name
+        Some(device_name) => {
+            // open db
+            let mut db = database::db_open(database_folder);
+
+            match database::db_remove_device(&mut db, device_name) {
+                Some(_) =>
+                    println!("Unpaired {device_name}."),
+                None =>
+                    println!("Unpairing failed. No device called {device_name} is paired."),
+            }
+        }
+        // If the device name isn't known
+        _ => {
+            println!("Unpairing requires a device name. Usage: porthole-server unpair NAME");
+            return;
+        } 
     }
 }
 
