@@ -55,6 +55,8 @@ async fn main() {
         // pair a new device
         Some("pair") => commands::pair(&database_folder, args.get(2), pair_limit_time),
         // if no argument supplied (or if you write help), bring up the help list
+        Some("unpair") => commands::unpair(&database_folder, args.get(2)),
+        // if no argument supplied (or if you write help), bring up the help list
         _ => commands::help(),
     }
 }

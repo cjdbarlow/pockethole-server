@@ -69,6 +69,25 @@ pub fn pair(database_folder: &str, device_name: Option<&String>, pair_limit_time
     }
 }
 
+// unpair a named device
+pub fn unpair(database_folder: &str, device_name: Option<&String>) {
+    // Stop if a name argument was not given
+    let Some(device_name) = device_name else {
+        println!("Unpairing requires a device name. Usage: porthole-server unpair NAME");
+        return;
+    };
+
+    // open db
+    let mut db = database::db_open(database_folder);
+
+    match database::db_remove_device(&mut db, device_name) {
+        Some(_) =>
+            println!("Unpaired {device_name}."),
+        None =>
+            println!("Unpairing failed. No device called {device_name} is paired."),
+    }
+}
+
 
 pub fn help() {
     println!("Usage: porthole-server <command>
