@@ -238,6 +238,13 @@ pub fn db_remove_device(db: &mut Connection, device_name: &str) -> Option<String
         .unwrap()
 }
 
+pub fn db_remove_all_devices(db: &mut Connection) -> usize {
+    // Delete all devices and return the number of deleted rows (returns 0 if none deleted)
+    db.execute("DELETE FROM devices;",
+                [])
+        .unwrap()
+}
+
 // cancel every outstanding pairing code when too many wrong attempts
 pub fn db_delete_all_pairing_codes(db: &Connection) {
     db.execute("DELETE FROM pairing_codes;", []).unwrap();
@@ -1213,5 +1220,42 @@ mod tests {
             .unwrap();
 
         assert_eq!(device_name, Some(String::from("dave")));
+    }
+
+    #[test]
+    fn test_db_remove_all_devices_removes_multiple_devices() {
+        // open db and add a device
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                        VALUES ('hal', 'notarealhash', datetime('now'))",
+                    []).unwrap();
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                        VALUES ('dave', 'alsonotarealhash', datetime('now'))",
+                    []).unwrap();
+
+        // remove the devices
+        let devices_removed = db_remove_all_devices(&mut db);
+
+        assert_eq!(devices_removed, 2);
+
+        // get count of devices name
+        let remaining_device_count: i64 = db
+            .query_row("SELECT count(*)
+                        FROM devices;",
+                    [], |row| row.get(0))
+            .unwrap();
+
+        assert_eq!(remaining_device_count, 0);
+    }
+
+    #[test]
+    fn test_db_remove_all_devices_returns_0_if_nothing_paired() {
+        // open db with no devices
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // return 0 if no devices in db
+        assert_eq!(db_remove_all_devices(&mut db), 0);
     }
 }
