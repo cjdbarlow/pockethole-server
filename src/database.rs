@@ -153,7 +153,7 @@ pub fn db_write_pairing_code(db: &mut Connection, device_name: &str, code_hash: 
 }
 
 // redeem pairing code
-// device hands in a pairing code and receieves an authentication code back
+// device hands in a pairing code and receieves an authentication token back
 #[derive(Debug, PartialEq)]
 pub enum DatabaseRedeemOutcome {
     Paired(String),   // device name
@@ -201,6 +201,36 @@ pub fn db_redeem_pairing_code(db: &mut Connection, code_hash: &str, token_hash: 
 // cancel every outstanding pairing code when too many wrong attempts
 pub fn db_delete_all_pairing_codes(db: &Connection) {
     db.execute("DELETE FROM pairing_codes;", []).unwrap();
+}
+
+// find the device that matches at given pairing token
+// returns device id if the device exists
+// returns None if device not found
+pub fn db_find_device(db: &mut Connection, token_hash: &str) -> Option<i64> {
+    // get the device id for a given token
+    let Some(device_id): Option<i64> = db.query_row(
+        "SELECT device_id
+            FROM devices
+            WHERE token_hash = ?1",
+            [&token_hash],
+            |row| row.get(0))
+        .optional()
+        .unwrap()
+    // If device_id not found, return none
+    else {
+            return None;
+    };
+
+    // If it is found, update the last seen time
+    db.execute("UPDATE devices
+                    SET last_seen_at = datetime('now')
+                    WHERE token_hash = ?1;",
+                [&token_hash])
+                .unwrap();
+
+    // and return the id
+    Some(device_id)
+
 }
 
 // # Routine access functions
@@ -1049,5 +1079,72 @@ mod tests {
         // check none are left
         let codes: i64 = db.query_row("SELECT count(*) FROM pairing_codes", [], |row| row.get(0)).unwrap();
         assert_eq!(codes, 0);
+    }
+
+    #[test]
+    fn test_correct_token_returns_deviceid() {
+        // open db
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // add device with made up hash to the device list
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                        VALUES ('hal', 'notarealhash', datetime('now'))",
+                    []).unwrap();        
+        
+        // check that we find it
+        assert_eq!(db_find_device(&mut db, "notarealhash"), Some(1));    
+    }
+
+    #[test]
+    fn test_incorrect_token_returns_none() {
+        // open db
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // add device with made up hash to the device list
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                        VALUES ('hal', 'notarealhash', datetime('now'))",
+                    []).unwrap();        
+        
+        // check that we dont find it
+        assert_eq!(db_find_device(&mut db, "alsonotarealhash"), None);    
+    }
+
+    #[test]
+    fn test_find_device_updates_last_seen_at() {
+        // open db
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // add device with made up hash to the device list
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                        VALUES ('hal', 'notarealhash', datetime('now'))",
+                    []).unwrap();
+        
+        // check that last seen time is null after creation
+        // (this doesn't actually matter, except it validates the actual test)
+        let seen_at: Option<String> = db.query_row(
+            "SELECT last_seen_at
+                FROM devices
+                WHERE device_name = 'hal'", [], |row| row.get(0))
+            .unwrap();
+
+        assert_eq!(seen_at, None);
+        
+        // check that we find it
+        assert_eq!(db_find_device(&mut db, "notarealhash"), Some(1));
+
+        // check again
+        let seen_at: Option<String> = db.query_row(
+            "SELECT last_seen_at
+                FROM devices
+                WHERE device_name = 'hal'", [], |row| row.get(0))
+            .unwrap();
+
+        assert!(seen_at.is_some());
+        
+
+
     }
 }
