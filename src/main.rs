@@ -54,8 +54,10 @@ async fn main() {
         Some("start") => commands::start(&listen, &database_folder, max_upload_mb, pair_limit_count).await,
         // pair a new device
         Some("pair") => commands::pair(&database_folder, args.get(2), pair_limit_time),
-        // if no argument supplied (or if you write help), bring up the help list
+        // unpair a device (or all devices)
         Some("unpair") => commands::unpair(&database_folder, args.get(2)),
+        // get list of currently paired devices
+        Some("devices") => commands::devices(&database_folder),
         // if no argument supplied (or if you write help), bring up the help list
         _ => commands::help(),
     }

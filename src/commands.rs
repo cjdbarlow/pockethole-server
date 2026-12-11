@@ -114,6 +114,37 @@ pub fn unpair(database_folder: &str, device_name: Option<&String>) {
     }
 }
 
+pub fn devices(database_folder: &str) {
+    let mut db = database::db_open(database_folder);            
+    let devices = database::db_get_device_list(&mut db);
+
+    // If no devices, then quit
+    if devices.len() == 0 {
+        println!("No devices currently paired.");
+        return;
+    }
+
+    // get maximum width of the name column
+    let name_width = devices
+        .iter()
+        .map(|device| device.name.len())
+        .max()
+        .unwrap_or(0)
+        .max("Device".len());
+
+    // print table header
+    println!("{:<name_width$}  {:<19}  {}", "Device", "Paired", "Last seen");
+    for device in devices.iter() {
+        let name = &device.name;
+        let created_at = &device.created_at;
+        let last_seen_at = &device.last_seen_at.as_deref().unwrap_or("Never connected");
+
+        println!("{name:<name_width$}  {created_at:<19}  {last_seen_at}");
+    }
+    
+    return;
+}
+
 
 pub fn help() {
     println!("Usage: porthole-server <command>
