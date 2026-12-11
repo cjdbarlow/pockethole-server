@@ -160,7 +160,7 @@ pub enum DatabaseRedeemOutcome {
     PairingCodeInvalid,
 }
 
-pub fn db_redeem_pairing_code(db: &mut Connection, code_hash: &str, token_hash: &str) -> DatabaseRedeemOutcome {
+pub fn db_add_device(db: &mut Connection, code_hash: &str, token_hash: &str) -> DatabaseRedeemOutcome {
     // 0. claim the database
     let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
 
@@ -198,11 +198,6 @@ pub fn db_redeem_pairing_code(db: &mut Connection, code_hash: &str, token_hash: 
 
 }
 
-// cancel every outstanding pairing code when too many wrong attempts
-pub fn db_delete_all_pairing_codes(db: &Connection) {
-    db.execute("DELETE FROM pairing_codes;", []).unwrap();
-}
-
 // find the device that matches at given pairing token
 // returns device id if the device exists
 // returns None if device not found
@@ -230,7 +225,22 @@ pub fn db_find_device(db: &mut Connection, token_hash: &str) -> Option<i64> {
 
     // and return the id
     Some(device_id)
+}
 
+pub fn db_remove_device(db: &mut Connection, device_name: &str) -> Option<String> {
+    // Delete the device if it exists, and return its name
+    // Return None if there was no device by that name
+    db.query_row("DELETE FROM devices
+                    WHERE device_name = ?1
+                    RETURNING device_name;",
+            [device_name], |row| row.get(0))
+        .optional()
+        .unwrap()
+}
+
+// cancel every outstanding pairing code when too many wrong attempts
+pub fn db_delete_all_pairing_codes(db: &Connection) {
+    db.execute("DELETE FROM pairing_codes;", []).unwrap();
 }
 
 // # Routine access functions
@@ -465,6 +475,8 @@ pub fn db_get_file_current_revision(db: &Connection, file_path: &str) -> i64 {
         .unwrap()
         .unwrap_or(0)
 }
+
+// 
 
 // Tests
 #[cfg(test)]
@@ -997,7 +1009,7 @@ mod tests {
         assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
 
         // check that the device is paired
-        assert_eq!(db_redeem_pairing_code(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::Paired(String::from("hal")));
+        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::Paired(String::from("hal")));
 
         // check that the token hash for that device is corret
         let token_hash: String = db.query_row(
@@ -1029,7 +1041,7 @@ mod tests {
         assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
 
         // check that an invalid code will not work
-        assert_eq!(db_redeem_pairing_code(&mut db, "ALSOnotarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
+        assert_eq!(db_add_device(&mut db, "ALSOnotarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
     }
 
     #[test]
@@ -1040,10 +1052,10 @@ mod tests {
         assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
 
         // check that the device is paired
-        assert_eq!(db_redeem_pairing_code(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::Paired(String::from("hal")));
+        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::Paired(String::from("hal")));
 
        // check that pairing again fails
-        assert_eq!(db_redeem_pairing_code(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
+        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
 
     }
 
@@ -1061,7 +1073,7 @@ mod tests {
         .unwrap();
 
        // check that pairing fails
-        assert_eq!(db_redeem_pairing_code(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
+        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
 
     }
 
@@ -1143,8 +1155,63 @@ mod tests {
             .unwrap();
 
         assert!(seen_at.is_some());
-        
+    }
 
+    #[test]
+    fn test_db_remove_device_removes_paired_device() {
+        // open db and add a device
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                        VALUES ('hal', 'notarealhash', datetime('now'))",
+                    []).unwrap();
 
+        // check that removing a named device returns that devices name
+        assert_eq!(db_remove_device(&mut db, "hal"), Some(String::from("hal")));
+
+        // check the device is actually gone from the table
+        let device_name: Option<String> = db.query_row(
+            "SELECT device_name
+                FROM devices
+                WHERE device_name = 'hal'", [], |row| row.get(0))
+            .optional()
+            .unwrap();
+
+        assert_eq!(device_name, None);
+    }
+
+    #[test]
+    fn test_db_remove_device_returns_none_for_no_device() {
+        // open db but add no device
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+
+        // check that attempting to remove an unknown device fails
+        assert_eq!(db_remove_device(&mut db, "hal"), None);
+    }
+
+    #[test]
+    fn test_db_remove_device_leave_others() {
+        // open db and add TWO devices
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                        VALUES ('hal', 'notarealhash', datetime('now'))",
+                    []).unwrap();
+        db.execute("INSERT INTO devices (device_name, token_hash, created_at)
+                        VALUES ('dave', 'alsonotarealhash', datetime('now'))",
+                    []).unwrap();
+
+        // check that removing a named device returns that devices name
+        assert_eq!(db_remove_device(&mut db, "hal"), Some(String::from("hal")));
+
+        // check the secpmd device is still there
+        let device_name: Option<String> = db.query_row(
+            "SELECT device_name
+                FROM devices
+                WHERE device_name = 'dave'", [], |row| row.get(0))
+            .unwrap();
+
+        assert_eq!(device_name, Some(String::from("dave")));
     }
 }

@@ -53,7 +53,7 @@ pub async fn pair_device(
     // (in its own block so the db lock is released before the sleep below)
     let outcome = {
         let mut connection = state.db.lock().unwrap();
-        database::db_redeem_pairing_code(&mut connection, &code_hash, &token_hash)
+        database::db_add_device(&mut connection, &code_hash, &token_hash)
     };
 
 
