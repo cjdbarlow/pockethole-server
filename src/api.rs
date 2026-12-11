@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use serde::Deserialize;
 
-use crate::database::{self, DatabaseDeleteOutcome, DatabaseRedeemOutcome};
+use crate::database::{self, DatabaseDeleteOutcome, DatabaseRedeemOutcome, db_find_device};
 use crate::database::DatabaseStatus;
 use crate::database::DatabaseWriteOutcome;
 use crate::files::{FileContent, classify_file, read_attachment, save_attachment, hash_bytes};
@@ -47,7 +47,7 @@ pub async fn pair_device(
 
     // Generate device token and token hash from random data
     let token = generate_device_token();
-    let token_hash = hash_bytes(&token.as_bytes());
+    let token_hash: String = hash_bytes(&token.as_bytes());
 
     // Connect to db, logging the hashes of the supplied code and token
     // (in its own block so the db lock is released before the sleep below)
@@ -90,9 +90,39 @@ pub async fn pair_device(
             Err(StatusCode::UNAUTHORIZED)
         }
     }
-
-
 }
+
+// check token provides valid auth
+pub async fn check_token(
+    State(state): State<PortholeState>,
+    headers: HeaderMap,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, StatusCode> {
+    // get authentication token
+    let token = headers.get("Authorization")
+        .ok_or(StatusCode::UNAUTHORIZED)?
+        .to_str()
+        .map_err(|_| StatusCode::UNAUTHORIZED)?
+        .strip_prefix("Bearer ")
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    // hash it
+    let token_hash: String = hash_bytes(&token.as_bytes());
+
+    // get the device id for that hash
+    let device_id = {
+        let mut connection = state.db.lock().unwrap();
+        db_find_device(&mut connection, &token_hash)
+    };
+
+    // If a device ID is found run the intended API call, otherwise return none
+    match device_id {
+        Some(_) => Ok(next.run(request).await),
+        None => Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
 
 // get changes since a certain revision
 /// declare a named int, which gives that revision number
