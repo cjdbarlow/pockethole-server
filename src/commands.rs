@@ -18,12 +18,23 @@ pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pa
         pair_attempt_count: Arc::new(tokio::sync::Mutex::new(0))
     };
 
-    // Endpoints
-    let app = Router::new()
+    // Define API endpoints
+    //// Open routes accessible without a valid token
+    let open = Router::new()
         .route("/v1/about", get(api::about))
+        .route("/v1/pair", post(api::pair_device));
+
+    // Protected routes that require a valid token
+    //// All new ew routes go ABOVE route_layer, or they won't be checked
+    let protected = Router::new()
         .route("/v1/files/{*file_path}", get(api::get_file).put(api::put_file).delete(api::delete_file))
         .route("/v1/changes", get(api::get_status))
-        .route("/v1/pair", post(api::pair_device))
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), api::check_token));
+
+    // Merge both groups
+    let app = open
+        .merge(protected)
+        // open and protected routes share state and upload limits
         .layer(DefaultBodyLimit::max(max_upload_mb * 1024 * 1024))
         .with_state(state);
 
