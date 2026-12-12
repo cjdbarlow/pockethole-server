@@ -65,7 +65,7 @@ fn init_database(db: &Connection) {
                 PRAGMA user_version = 1;
                 COMMIT;",
             )
-            .unwrap();
+            .unwrap_or_else(|e| panic!("Could not initialise database: {e}"));
         },
         // If the schema is at 1, leave it
         1 => return,
@@ -76,11 +76,13 @@ fn init_database(db: &Connection) {
 }
 
 pub fn db_open(database_folder: &str) -> Connection {
-    std::fs::create_dir_all(database_folder).unwrap();
+    std::fs::create_dir_all(database_folder)
+    .unwrap_or_else(|e| panic!("Could not create the data folder {database_folder}: {e}"));
 
     // open db
     let db_path = std::path::Path::new(database_folder).join("porthole.db");
-    let db = Connection::open(db_path).unwrap();
+    let db = Connection::open(&db_path)
+        .unwrap_or_else(|e| panic!("Could not open connection to {db_path:?}: {e}"));
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
     
     // create tables if not existing already
@@ -93,14 +95,12 @@ pub fn db_open(database_folder: &str) -> Connection {
 // Get current database schema
 //// relevant if database structure updated in future
 pub fn get_schema_version(db: &Connection) -> u16 {
-    let schema_version:u16 = db.query_row(
+    db.query_row(
         "PRAGMA user_version;",
         [],
         |row| row.get(0),        
     )
-    .unwrap();
-
-    schema_version
+     .unwrap_or_else(|e| panic!("Could not read the database's version: {e}"))
 }
 
 
@@ -115,9 +115,9 @@ pub enum DatabasePairOutcome {
     DeviceNameInUse,
 }
 
-pub fn db_write_pairing_code(db: &mut Connection, device_name: &str, code_hash: &str, pair_limit_time: u8) -> DatabasePairOutcome {
+pub fn db_write_pairing_code(db: &mut Connection, device_name: &str, code_hash: &str, pair_limit_time: u8) -> rusqlite::Result<DatabasePairOutcome> {
     // 0. claim the database before reading, as in db_write_file
-    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     // 1. Refuse pairing if the device (name) is taken
     // Check in the devices table for that device name
@@ -126,30 +126,29 @@ pub fn db_write_pairing_code(db: &mut Connection, device_name: &str, code_hash: 
         .query_row("SELECT count(*)
                         FROM devices
                         WHERE device_name = ?1;",
-                [device_name], |row| row.get(0))
-        .unwrap();
+                [device_name], |row| row.get(0))?;
 
     if devices_with_name > 0 {
-        return DatabasePairOutcome::DeviceNameInUse;
+        return Ok(DatabasePairOutcome::DeviceNameInUse);
     }
 
     // 2. If this device is not already paired (i.e. in devices table),
     // remove any previous failed pairing attempts from the pairing_codes table
     transaction.execute("DELETE FROM pairing_codes
                             WHERE device_name = ?1;",
-                        [device_name])
-                        .unwrap();
+                        [device_name])?;
 
     // 3. Then save the new pairing, valid for PORTHOLE_PAIR_LIMIT_MINUTES minutes
     let expiry = format!("+{pair_limit_time} minutes");
 
     transaction.execute("INSERT INTO pairing_codes (code_hash, device_name, expires_at)
                             VALUES (?1, ?2, datetime('now', ?3));",
-                        (code_hash, device_name, expiry)).unwrap();
+                        (code_hash, device_name, expiry))?;
 
     // 4. Commit and return success
-    transaction.commit().unwrap();
-    DatabasePairOutcome::CodeSaved
+    transaction.commit()?;
+
+    Ok(DatabasePairOutcome::CodeSaved)
 }
 
 // redeem pairing code
@@ -160,15 +159,14 @@ pub enum DatabaseRedeemOutcome {
     PairingCodeInvalid,
 }
 
-pub fn db_add_device(db: &mut Connection, code_hash: &str, token_hash: &str) -> DatabaseRedeemOutcome {
+pub fn db_add_device(db: &mut Connection, code_hash: &str, token_hash: &str) -> rusqlite::Result<DatabaseRedeemOutcome> {
     // 0. claim the database
-    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     // 1. Clean up expired codes
     transaction.execute("DELETE FROM pairing_codes
                               WHERE expires_at <= datetime('now');",
-                        [])
-                .unwrap();
+                        [])?;
 
     // 2. Punch the ticket for a pairing code:
     // - returns the device name for that code
@@ -178,30 +176,28 @@ pub fn db_add_device(db: &mut Connection, code_hash: &str, token_hash: &str) -> 
                         WHERE code_hash = ?1
                         RETURNING device_name;",
                 [code_hash], |row| row.get(0))
-        .optional()
-        .unwrap()
+        .optional()?
     // handle the Option case where there was no device name by saying code was invalid
     else {
-        transaction.commit().unwrap();
-        return DatabaseRedeemOutcome::PairingCodeInvalid;
+        transaction.commit()?;
+        return Ok(DatabaseRedeemOutcome::PairingCodeInvalid);
     };
 
     // 3. Add the device to the approved devices list
     transaction.execute("INSERT INTO devices (device_name, token_hash, created_at)
                             VALUES (?1, ?2, datetime('now'));",
-                        (&device_name, token_hash))
-                .unwrap();
+                        (&device_name, token_hash))?;
 
     // 4. Commit and return the paired device name
-    transaction.commit().unwrap();
-    DatabaseRedeemOutcome::Paired(device_name)
+    transaction.commit()?;
+    Ok(DatabaseRedeemOutcome::Paired(device_name))
 
 }
 
 // find the device that matches at given pairing token
 // returns device id if the device exists
 // returns None if device not found
-pub fn db_find_device(db: &mut Connection, token_hash: &str) -> Option<i64> {
+pub fn db_find_device(db: &mut Connection, token_hash: &str) -> rusqlite::Result<Option<i64>> {
     // get the device id for a given token
     let Some(device_id): Option<i64> = db.query_row(
         "SELECT device_id
@@ -209,22 +205,20 @@ pub fn db_find_device(db: &mut Connection, token_hash: &str) -> Option<i64> {
             WHERE token_hash = ?1",
             [&token_hash],
             |row| row.get(0))
-        .optional()
-        .unwrap()
+        .optional()?
     // If device_id not found, return none
     else {
-            return None;
+            return Ok(None);
     };
 
     // If it is found, update the last seen time
     db.execute("UPDATE devices
                     SET last_seen_at = datetime('now')
                     WHERE token_hash = ?1;",
-                [&token_hash])
-                .unwrap();
+                [&token_hash])?;
 
     // and return the id
-    Some(device_id)
+    Ok(Some(device_id))
 }
 
 // Return list of devices
@@ -236,13 +230,12 @@ pub struct Device {
     pub last_seen_at: Option<String>,
 }
 
-pub fn db_get_device_list(db: &mut Connection) -> Vec<Device> {
+pub fn db_get_device_list(db: &mut Connection) -> rusqlite::Result<Vec<Device>> {
     // return list of all current devices
     db.prepare(
         "SELECT device_name, created_at, last_seen_at
               FROM devices
-              ORDER BY created_at;")
-        .unwrap()
+              ORDER BY created_at;")?
         // map each row of the returned SQL table to a device
         .query_map([], |row| {
             Ok(Device {
@@ -250,14 +243,11 @@ pub fn db_get_device_list(db: &mut Connection) -> Vec<Device> {
                 created_at: row.get(1)?,
                 last_seen_at: row.get(2)?,
             })
-        })
-        .unwrap()
-        .map(|device| device.unwrap())
-        // collect the individual devices into a vector
-        .collect()
+        })?
+        .collect::<rusqlite::Result<Vec<Device>>>()
 }
 
-pub fn db_remove_device(db: &mut Connection, device_name: &str) -> Option<String> {
+pub fn db_remove_device(db: &mut Connection, device_name: &str) -> rusqlite::Result<Option<String>> {
     // Delete the device if it exists, and return its name
     // Return None if there was no device by that name
     db.query_row("DELETE FROM devices
@@ -265,19 +255,17 @@ pub fn db_remove_device(db: &mut Connection, device_name: &str) -> Option<String
                     RETURNING device_name;",
             [device_name], |row| row.get(0))
         .optional()
-        .unwrap()
 }
 
-pub fn db_remove_all_devices(db: &mut Connection) -> usize {
+pub fn db_remove_all_devices(db: &mut Connection) -> rusqlite::Result<usize> {
     // Delete all devices and return the number of deleted rows (returns 0 if none deleted)
     db.execute("DELETE FROM devices;",
                 [])
-        .unwrap()
 }
 
 // cancel every outstanding pairing code when too many wrong attempts
-pub fn db_delete_all_pairing_codes(db: &Connection) {
-    db.execute("DELETE FROM pairing_codes;", []).unwrap();
+pub fn db_delete_all_pairing_codes(db: &Connection) -> rusqlite::Result<usize> {
+    db.execute("DELETE FROM pairing_codes;", [])
 }
 
 // # Routine access functions
@@ -301,24 +289,22 @@ pub struct DatabaseChange {
 }
 
 /// The actual function
-pub fn db_get_status(db: &mut Connection, since: i64) -> DatabaseStatus {
+pub fn db_get_status(db: &mut Connection, since: i64) -> rusqlite::Result<DatabaseStatus> {
     // Sets SQL BEGIN without IMMEDIATE
     // Ensures consistency in read state throughout
-    let transaction = db.transaction().unwrap();
+    let transaction = db.transaction()?;
 
     // get the latest revision number
     // return 0 if empty
     let latest_revision: i64 = transaction
-        .query_row("SELECT coalesce(max(revision_number), 0) FROM manifest;", [], |row| row.get(0))
-        .unwrap();
+        .query_row("SELECT coalesce(max(revision_number), 0) FROM manifest;", [], |row| row.get(0))?;
 
     // all changes after the devices current state (since)
     let changes: Vec<DatabaseChange> = transaction.prepare(
         "SELECT file_path, revision_number, is_deleted
               FROM manifest
               WHERE revision_number >?1
-              ORDER BY revision_number;")
-        .unwrap()
+              ORDER BY revision_number;")?
         // map each row of the returned SQL table to the Change struct
         .query_map([since], |row| {
             Ok(DatabaseChange {
@@ -326,18 +312,13 @@ pub fn db_get_status(db: &mut Connection, since: i64) -> DatabaseStatus {
                 rev: row.get(1)?,
                 deleted: row.get(2)?,
             })
-        })
-        .unwrap()
-        .map(|change| change.unwrap())
-        // collect the individual Change(s) into a vector of Change(s)
-        .collect();
+        })?
+        .collect::<rusqlite::Result<Vec<DatabaseChange>>>()?;
 
-    // return all as a Changes
-    DatabaseStatus {
+    Ok(DatabaseStatus {
         newest: latest_revision,
         changes
-    }
-
+    })
 }
 
 // Read file from the database
@@ -354,7 +335,7 @@ pub struct DatabaseReadOutcome {
 
 // for a UTF8, the row contains the file contents and its metadata
 // for a binary file, the row contains the metadata and a pointer to where the file is stored on disk
-pub fn db_read_file(db: &Connection, file_path: &str) -> Option<DatabaseReadOutcome> {
+pub fn db_read_file(db: &Connection, file_path: &str) -> rusqlite::Result<Option<DatabaseReadOutcome>> {
 
     // NB: manifest always lists the most recent revision number, so we can just take that value
     db.query_row(
@@ -376,7 +357,6 @@ pub fn db_read_file(db: &Connection, file_path: &str) -> Option<DatabaseReadOutc
         }
     )
     .optional()
-    .unwrap()
 }
 
 // Write file into the database
@@ -387,20 +367,20 @@ pub enum DatabaseWriteOutcome {
     Refused,
 }
 
-pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, content: &FileContent) -> DatabaseWriteOutcome {
+pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, content: &FileContent) -> rusqlite::Result<DatabaseWriteOutcome> {
 
 
     // 0. You gotta fight, for your right, to DB reads
     // (claim it before reading, so it doens't change before the read and the write
-    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     // 1. Get the DB current revision number from the file in question
-    // Return 0 if it has never been stored
-    let current_revision = db_get_file_current_revision(&transaction, file_path);
+    // (Returns 0 if it has never been stored)
+    let current_revision = db_get_file_current_revision(&transaction, file_path)?;
 
     // 2. Abandon the write attempt if client is not synchronised with the DB
     if current_revision != base_revision {
-        return DatabaseWriteOutcome::Refused;
+        return Ok(DatabaseWriteOutcome::Refused);
     }
 
     // 3. Otherwise, write the file
@@ -409,11 +389,7 @@ pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, c
         FileContent::Utf8(content) => {
             transaction.execute("INSERT INTO files (file_path, file_content, created_at)
                                     VALUES (?1, ?2, datetime('now'));",
-                                (file_path, content))
-                                .unwrap_or_else(
-                                    |e|
-                                    panic!("Failed to write UTF8 file to database: {e}: {file_path}")
-                                );
+                                (file_path, content))?;
         }
         // if binary, write the pointer to the db
         // (saving the binary file to disk is handled seperately)
@@ -422,11 +398,7 @@ pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, c
 
             transaction.execute("INSERT INTO files (file_path, file_hash, is_binary, created_at)
                                     VALUES (?1, ?2, 1, datetime('now'));",
-                                (file_path, hash))
-                                .unwrap_or_else(
-                                    |e|
-                                    panic!("Failed to write binary file to database: {e}: {file_path}")
-                                );
+                                (file_path, hash))?;
         }
     }
 
@@ -438,13 +410,13 @@ pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, c
                             ON CONFLICT(file_path) DO UPDATE
                             SET revision_number = excluded.revision_number,
                                 is_deleted = excluded.is_deleted;",
-                 (file_path, new_revision)).unwrap();
+                 (file_path, new_revision))?;
 
     // 5. Commit transaction
-    transaction.commit().unwrap();
+    transaction.commit()?;
 
-    // 6. Return success
-    DatabaseWriteOutcome::Stored(new_revision)
+    // 6. Return result
+    Ok(DatabaseWriteOutcome::Stored(new_revision))
 }
 
 
@@ -458,29 +430,28 @@ pub enum DatabaseDeleteOutcome {
     Refused,
 }
 
-pub fn db_delete_file(db: &mut Connection, file_path: &str, base_revision: i64) -> DatabaseDeleteOutcome {
+pub fn db_delete_file(db: &mut Connection, file_path: &str, base_revision: i64) -> rusqlite::Result<DatabaseDeleteOutcome> {
     // As write row, claim the transaction before reading
-    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     // 1. Get the DB current revision number for that file
-    let current_revision = db_get_file_current_revision(&transaction, file_path);
+    let current_revision = db_get_file_current_revision(&transaction, file_path)?;
 
     // Return NotFound if the file does not exist
     if current_revision == 0 {
-        return DatabaseDeleteOutcome::NotFound;
+        return Ok(DatabaseDeleteOutcome::NotFound);
     }
 
     // 2. Abandon the delete attempt if client is not synchronised with the server
     if current_revision != base_revision {
-        return DatabaseDeleteOutcome::Refused;
+        return Ok(DatabaseDeleteOutcome::Refused);
     }
 
     // 3. Otherwise, 'delete' it from files by recording a new file with empty contents
     // ACTUAL deletion of the content from the database will require periodic trash collection...
     transaction.execute("INSERT INTO files (file_path, is_deleted, created_at)
                             VALUES (?1, 1, datetime('now'));",
-                        [file_path])
-                        .unwrap();
+                        [file_path])?;
 
 
     // 4. Update the manifest to show the file is deleted
@@ -491,29 +462,27 @@ pub fn db_delete_file(db: &mut Connection, file_path: &str, base_revision: i64) 
                             ON CONFLICT(file_path) DO UPDATE
                             SET revision_number = excluded.revision_number,
                                 is_deleted = excluded.is_deleted;",
-                 (file_path, new_revision)).unwrap();
+                 (file_path, new_revision))?;
 
     // 5. Commit transaction
-    transaction.commit().unwrap();
+    transaction.commit()?;
 
     // 6. Return success
-    DatabaseDeleteOutcome::Deleted(new_revision)
+    Ok(DatabaseDeleteOutcome::Deleted(new_revision))
 }
 
-// function to get the current revision of a file
-pub fn db_get_file_current_revision(db: &Connection, file_path: &str) -> i64 {
+// function to get the current revision number of a file
+// return 0 if no revisions
+pub fn db_get_file_current_revision(db: &Connection, file_path: &str) -> rusqlite::Result<i64> {
     // manifest always holds the latest revision number, and its smaller, so look there
-    db.query_row("SELECT revision_number
+    Ok(db.query_row("SELECT revision_number
                        FROM manifest
                        WHERE file_path = ?1;",
                 [file_path],
                 |row| row.get(0))
-        .optional()
-        .unwrap()
-        .unwrap_or(0)
+        .optional()?
+        .unwrap_or(0))
 }
-
-// 
 
 // Tests
 #[cfg(test)]
@@ -543,7 +512,7 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         init_database(&db);
 
-        assert_eq!(db_read_file(&db, "nothing.org"), None);
+        assert_eq!(db_read_file(&db, "nothing.org").unwrap(), None);
     }
 
     #[test]
@@ -551,10 +520,10 @@ mod tests {
         // open db and write a text file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
 
         assert_eq!(
-            db_read_file(&db, "inbox.org"), 
+            db_read_file(&db, "inbox.org").unwrap(), 
             Some(DatabaseReadOutcome {
                 is_binary: false,
                 file_content: Some(String::from("* TODO Buy milk")),
@@ -571,11 +540,11 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
         assert_eq!(
-            db_write_file(&mut db, "map.png", 0, &FileContent::Binary(binary_file.clone())),
+            db_write_file(&mut db, "map.png", 0, &FileContent::Binary(binary_file.clone())).unwrap(),
             DatabaseWriteOutcome::Stored(1));
 
         assert_eq!(
-            db_read_file(&db, "map.png"), 
+            db_read_file(&db, "map.png").unwrap(), 
             Some(DatabaseReadOutcome {
                 is_binary: true,
                 file_content: None,
@@ -590,11 +559,11 @@ mod tests {
         init_database(&db);
 
         // Check we can write a file
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
 
         // Check we can read the file
         assert_eq!(
-            db_read_file(&db, "inbox.org"),
+            db_read_file(&db, "inbox.org").unwrap(),
             Some(DatabaseReadOutcome {
                 is_binary: false,
                 file_content: Some(String::from("* TODO Buy milk")),
@@ -607,13 +576,13 @@ mod tests {
         // open db and write a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);    
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
 
         // Check we can update the file
-        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseWriteOutcome::Stored(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))).unwrap(), DatabaseWriteOutcome::Stored(2));
 
         // Check we can read the updated file
-        assert_eq!(db_read_file(&db, "inbox.org"),
+        assert_eq!(db_read_file(&db, "inbox.org").unwrap(),
                     Some(DatabaseReadOutcome {
                         is_binary: false,
                         file_content: Some(String::from("* TODO Buy cow")),
@@ -627,13 +596,13 @@ mod tests {
         // open db and write a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);    
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
 
         // Check we can't update the file with the incorrect revision number
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseWriteOutcome::Refused);
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy cow"))).unwrap(), DatabaseWriteOutcome::Refused);
 
         // Check that the file wasn't written
-        assert_eq!(db_read_file(&db, "inbox.org"),
+        assert_eq!(db_read_file(&db, "inbox.org").unwrap(),
                     Some(DatabaseReadOutcome {
                         is_binary: false,
                         file_content: Some(String::from("* TODO Buy milk")),
@@ -646,10 +615,10 @@ mod tests {
         // open db and write two files
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);    
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1)); 
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1)); 
 
         // Check if writing a new file increments the revision number
-        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))), DatabaseWriteOutcome::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))).unwrap(), DatabaseWriteOutcome::Stored(2));        
     }
 
     #[test]
@@ -660,7 +629,7 @@ mod tests {
 
         // Check there are no changes if the DB is empty
         assert_eq!(
-            db_get_status(&mut db, 0),
+            db_get_status(&mut db, 0).unwrap(),
             DatabaseStatus { newest: 0, changes: vec![] }
         );
     }
@@ -672,12 +641,12 @@ mod tests {
         init_database(&db);
 
         // Write two files from revision 0
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
-        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))), DatabaseWriteOutcome::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))).unwrap(), DatabaseWriteOutcome::Stored(2));        
 
         // Check that both changes are listed
         assert_eq!(
-            db_get_status(&mut db, 0),
+            db_get_status(&mut db, 0).unwrap(),
             DatabaseStatus {
                 newest: 2,
                     changes: vec![
@@ -703,12 +672,12 @@ mod tests {
         init_database(&db);
 
         // Write two files from revision 0
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
-        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))), DatabaseWriteOutcome::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))).unwrap(), DatabaseWriteOutcome::Stored(2));        
 
         // Check that only the second change is listed when we look from rev 1
         assert_eq!(
-            db_get_status(&mut db, 1),
+            db_get_status(&mut db, 1).unwrap(),
             DatabaseStatus {
                 newest: 2,
                     changes: vec![
@@ -729,16 +698,16 @@ mod tests {
         init_database(&db);
 
         // Write two files from revision 0
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
-        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))), DatabaseWriteOutcome::Stored(2));        
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "projects.org", 0, &FileContent::Utf8(String::from("* TODO World domination"))).unwrap(), DatabaseWriteOutcome::Stored(2));        
 
         // Update one file
-        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseWriteOutcome::Stored(3));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))).unwrap(), DatabaseWriteOutcome::Stored(3));
 
         // Check that only two files are reported, that the revision number is correct
         // changes should be listed in revision order
         assert_eq!(
-            db_get_status(&mut db, 0),
+            db_get_status(&mut db, 0).unwrap(),
             DatabaseStatus {
                 newest: 3,
                     changes: vec![
@@ -785,7 +754,7 @@ mod tests {
         ];
 
         // test
-        assert_eq!(db_get_device_list(&mut db), expected_output);
+        assert_eq!(db_get_device_list(&mut db), Ok(expected_output));
     }
 
     #[test]
@@ -795,7 +764,7 @@ mod tests {
         init_database(&db);
 
         // Deleting a nonexistent file is rejected
-        assert_eq!(db_delete_file(&mut db, "nothing.org", 0), DatabaseDeleteOutcome::NotFound);
+        assert_eq!(db_delete_file(&mut db, "nothing.org", 0).unwrap(), DatabaseDeleteOutcome::NotFound);
     }
 
 
@@ -804,11 +773,11 @@ mod tests {
         // Open database and write a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
 
         // Check that we can delete the file, and doing so advances the revision number
-        assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Deleted(2));
-        assert_eq!(db_read_file(&db, "inbox.org"), None);
+        assert_eq!(db_delete_file(&mut db, "inbox.org", 1).unwrap(), DatabaseDeleteOutcome::Deleted(2));
+        assert_eq!(db_read_file(&db, "inbox.org").unwrap(), None);
     }
 
     #[test]
@@ -816,13 +785,13 @@ mod tests {
         // Open database, write a file, then update it
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
-        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseWriteOutcome::Stored(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))).unwrap(), DatabaseWriteOutcome::Stored(2));
 
         // Check that if we try an delete from revision 1, we fail...
-        assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Refused);
+        assert_eq!(db_delete_file(&mut db, "inbox.org", 1).unwrap(), DatabaseDeleteOutcome::Refused);
         // and that if we read the file, its still there at the latest revision
-        assert_eq!(db_read_file(&db, "inbox.org"),
+        assert_eq!(db_read_file(&db, "inbox.org").unwrap(),
                     Some(DatabaseReadOutcome {
                         is_binary: false,
                         file_content: Some(String::from("* TODO Buy cow")),
@@ -835,12 +804,12 @@ mod tests {
         // open database, write and then delete a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
-        assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Deleted(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_delete_file(&mut db, "inbox.org", 1).unwrap(), DatabaseDeleteOutcome::Deleted(2));
 
         // check that the deletion is listed in changes, and that the file is listed as deleted
         assert_eq!(
-            db_get_status(&mut db, 0),
+            db_get_status(&mut db, 0).unwrap(),
             DatabaseStatus {
                 newest: 2,
                     changes: vec![
@@ -859,15 +828,15 @@ mod tests {
         // open database, write and then delete a file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
-        assert_eq!(db_delete_file(&mut db, "inbox.org", 1), DatabaseDeleteOutcome::Deleted(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_delete_file(&mut db, "inbox.org", 1).unwrap(), DatabaseDeleteOutcome::Deleted(2));
 
         // Reupload the file
-        assert_eq!(db_write_file(&mut db, "inbox.org", 2, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseWriteOutcome::Stored(3));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 2, &FileContent::Utf8(String::from("* TODO Buy cow"))).unwrap(), DatabaseWriteOutcome::Stored(3));
 
         // Check the file is no longer deleted...
         assert_eq!(
-            db_get_status(&mut db, 0),
+            db_get_status(&mut db, 0).unwrap(),
             DatabaseStatus {
                 newest: 3,
                     changes: vec![
@@ -881,7 +850,7 @@ mod tests {
         );
 
         // ...And that it has its desired content
-        assert_eq!(db_read_file(&db, "inbox.org"),
+        assert_eq!(db_read_file(&db, "inbox.org").unwrap(),
                     Some(DatabaseReadOutcome {
                         is_binary: false,
                         file_content: Some(String::from("* TODO Buy cow")),
@@ -938,7 +907,7 @@ mod tests {
 
         // Write binary file
         assert_eq!(
-            db_write_file(&mut db, "map.png", 0, &FileContent::Binary(binary_file.clone())),
+            db_write_file(&mut db, "map.png", 0, &FileContent::Binary(binary_file.clone())).unwrap(),
             DatabaseWriteOutcome::Stored(1));
 
         // check that the file has been recorded as binary in the db
@@ -966,7 +935,7 @@ mod tests {
         init_database(&db);
 
         // check if there is no file function returns 0
-        assert_eq!(db_get_file_current_revision(&db, "nothing.org"), 0);        
+        assert_eq!(db_get_file_current_revision(&db, "nothing.org").unwrap(), 0);        
     }
 
     #[test]
@@ -974,10 +943,10 @@ mod tests {
         // open db and write file
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
 
         // check new file returns revision 1
-        assert_eq!(db_get_file_current_revision(&db, "inbox.org"), 1);       
+        assert_eq!(db_get_file_current_revision(&db, "inbox.org").unwrap(), 1);       
     }
 
     #[test]
@@ -985,11 +954,11 @@ mod tests {
         // open db write file edit file etc
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))), DatabaseWriteOutcome::Stored(1));
-        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))), DatabaseWriteOutcome::Stored(2));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
+        assert_eq!(db_write_file(&mut db, "inbox.org", 1, &FileContent::Utf8(String::from("* TODO Buy cow"))).unwrap(), DatabaseWriteOutcome::Stored(2));
 
         // check edited file returns revision 2
-        assert_eq!(db_get_file_current_revision(&db, "inbox.org"), 2);       
+        assert_eq!(db_get_file_current_revision(&db, "inbox.org").unwrap(), 2);       
     }
 
     #[test]
@@ -999,7 +968,7 @@ mod tests {
         init_database(&db);
 
         // request new device code and check the reply works
-        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), Ok(DatabasePairOutcome::CodeSaved));
 
         // check the row actally exists
         let count: i64 = db.query_row(
@@ -1018,7 +987,7 @@ mod tests {
         init_database(&db);
 
         // request new device code and check the reply works
-        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), Ok(DatabasePairOutcome::CodeSaved));
 
         // check the row actally exists
         let count: i64 = db.query_row(
@@ -1030,7 +999,7 @@ mod tests {
         assert_eq!(count, 1);
 
         // request new device code and check the reply indicates created
-        assert_eq!(db_write_pairing_code(&mut db, "hal", "alsonotarealhash", 30), DatabasePairOutcome::CodeSaved);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "alsonotarealhash", 30), Ok(DatabasePairOutcome::CodeSaved));
 
         // check that only one row exists
         let count: i64 = db.query_row(
@@ -1066,7 +1035,7 @@ mod tests {
                     []).unwrap();        
         
         // create a new pairing code
-        assert_eq!(db_write_pairing_code(&mut db, "hal", "alsonotarealhash", 30), DatabasePairOutcome::DeviceNameInUse);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "alsonotarealhash", 30), Ok(DatabasePairOutcome::DeviceNameInUse));
     }
 
     #[test]
@@ -1074,10 +1043,10 @@ mod tests {
         // open db and save a pairing code for a device
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), Ok(DatabasePairOutcome::CodeSaved));
 
         // check that the device is paired
-        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::Paired(String::from("hal")));
+        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), Ok(DatabaseRedeemOutcome::Paired(String::from("hal"))));
 
         // check that the token hash for that device is corret
         let token_hash: String = db.query_row(
@@ -1106,10 +1075,10 @@ mod tests {
         // open db and save a pairing code for a device
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), Ok(DatabasePairOutcome::CodeSaved));
 
         // check that an invalid code will not work
-        assert_eq!(db_add_device(&mut db, "ALSOnotarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
+        assert_eq!(db_add_device(&mut db, "ALSOnotarealhash", "notarealtoken"), Ok(DatabaseRedeemOutcome::PairingCodeInvalid));
     }
 
     #[test]
@@ -1117,13 +1086,13 @@ mod tests {
         // open db and save a pairing code for a device
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), Ok(DatabasePairOutcome::CodeSaved));
 
         // check that the device is paired
-        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::Paired(String::from("hal")));
+        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), Ok(DatabaseRedeemOutcome::Paired(String::from("hal"))));
 
        // check that pairing again fails
-        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
+        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), Ok(DatabaseRedeemOutcome::PairingCodeInvalid));
 
     }
 
@@ -1132,7 +1101,7 @@ mod tests {
         // open db and save a pairing code for a device
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), Ok(DatabasePairOutcome::CodeSaved));
 
         // manually move the expiry time because i don't want to wait minutes
         db.execute_batch("UPDATE pairing_codes
@@ -1141,7 +1110,7 @@ mod tests {
         .unwrap();
 
        // check that pairing fails
-        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), DatabaseRedeemOutcome::PairingCodeInvalid);
+        assert_eq!(db_add_device(&mut db, "notarealhash", "notarealtoken"), Ok(DatabaseRedeemOutcome::PairingCodeInvalid));
 
     }
 
@@ -1150,11 +1119,11 @@ mod tests {
         // open db and save codes for two devices
         let mut db = Connection::open_in_memory().unwrap();
         init_database(&db);
-        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), DatabasePairOutcome::CodeSaved);
-        assert_eq!(db_write_pairing_code(&mut db, "marvin", "alsonotarealhash", 30), DatabasePairOutcome::CodeSaved);
+        assert_eq!(db_write_pairing_code(&mut db, "hal", "notarealhash", 30), Ok(DatabasePairOutcome::CodeSaved));
+        assert_eq!(db_write_pairing_code(&mut db, "marvin", "alsonotarealhash", 30), Ok(DatabasePairOutcome::CodeSaved));
 
-        // cancel every code
-        db_delete_all_pairing_codes(&db);
+        // cancel every code]
+        db_delete_all_pairing_codes(&db).unwrap();
 
         // check none are left
         let codes: i64 = db.query_row("SELECT count(*) FROM pairing_codes", [], |row| row.get(0)).unwrap();
@@ -1173,7 +1142,7 @@ mod tests {
                     []).unwrap();        
         
         // check that we find it
-        assert_eq!(db_find_device(&mut db, "notarealhash"), Some(1));    
+        assert_eq!(db_find_device(&mut db, "notarealhash").unwrap(), Some(1));    
     }
 
     #[test]
@@ -1188,7 +1157,7 @@ mod tests {
                     []).unwrap();        
         
         // check that we dont find it
-        assert_eq!(db_find_device(&mut db, "alsonotarealhash"), None);    
+        assert_eq!(db_find_device(&mut db, "alsonotarealhash").unwrap(), None);    
     }
 
     #[test]
@@ -1213,7 +1182,7 @@ mod tests {
         assert_eq!(seen_at, None);
         
         // check that we find it
-        assert_eq!(db_find_device(&mut db, "notarealhash"), Some(1));
+        assert_eq!(db_find_device(&mut db, "notarealhash").unwrap(), Some(1));
 
         // check again
         let seen_at: Option<String> = db.query_row(
@@ -1235,7 +1204,7 @@ mod tests {
                     []).unwrap();
 
         // check that removing a named device returns that devices name
-        assert_eq!(db_remove_device(&mut db, "hal"), Some(String::from("hal")));
+        assert_eq!(db_remove_device(&mut db, "hal"), Ok(Some(String::from("hal"))));
 
         // check the device is actually gone from the table
         let device_name: Option<String> = db.query_row(
@@ -1255,7 +1224,7 @@ mod tests {
         init_database(&db);
 
         // check that attempting to remove an unknown device fails
-        assert_eq!(db_remove_device(&mut db, "hal"), None);
+        assert_eq!(db_remove_device(&mut db, "hal"), Ok(None));
     }
 
     #[test]
@@ -1271,7 +1240,7 @@ mod tests {
                     []).unwrap();
 
         // check that removing a named device returns that devices name
-        assert_eq!(db_remove_device(&mut db, "hal"), Some(String::from("hal")));
+        assert_eq!(db_remove_device(&mut db, "hal"), Ok(Some(String::from("hal"))));
 
         // check the secpmd device is still there
         let device_name: Option<String> = db.query_row(
@@ -1298,7 +1267,7 @@ mod tests {
         // remove the devices
         let devices_removed = db_remove_all_devices(&mut db);
 
-        assert_eq!(devices_removed, 2);
+        assert_eq!(devices_removed, Ok(2));
 
         // get count of devices name
         let remaining_device_count: i64 = db
@@ -1317,6 +1286,6 @@ mod tests {
         init_database(&db);
 
         // return 0 if no devices in db
-        assert_eq!(db_remove_all_devices(&mut db), 0);
+        assert_eq!(db_remove_all_devices(&mut db), Ok(0));
     }
 }

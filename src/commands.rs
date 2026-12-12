@@ -39,11 +39,11 @@ pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pa
         .with_state(state);
 
     // Listener
-    let listener = tokio::net::TcpListener::bind(listen).await.unwrap();
+    let listener = tokio::net::TcpListener::bind(listen).await.unwrap_or_else(|e| panic!("Could not listen on {listen}: {e}"));
     println!("Porthole listening on {listen}");
 
     // Wait for requests until stopped.
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app).await.expect("Server stopped with an error");
 }
 
 // Generate a one-time code for pairing a new device
@@ -62,10 +62,12 @@ pub fn pair(database_folder: &str, device_name: Option<&String>, pair_limit_time
     let mut db = database::db_open(database_folder);
 
     match database::db_write_pairing_code(&mut db, device_name, &code_hash, pair_limit_time) {
-        database::DatabasePairOutcome::CodeSaved =>
+        Ok(database::DatabasePairOutcome::CodeSaved) =>
             println!("Pairing code for {device_name}: {code}\nValid for {pair_limit_time} minutes."),
-        database::DatabasePairOutcome::DeviceNameInUse =>
+        Ok(database::DatabasePairOutcome::DeviceNameInUse) =>
             println!("A device called {device_name} is already paired. Unpair it with `porthole-server unpair {device_name}` first."),
+        Err(e) => 
+            eprintln!("Error. Could not save pairing code to device: {e}")
     }
 }
 
@@ -79,7 +81,7 @@ pub fn unpair(database_folder: &str, device_name: Option<&String>) {
             println!("Are you sure you want to unpair all devices? Type yes to continue:");
 
             let mut answer = String::new();
-            std::io::stdin().read_line(&mut answer).unwrap();
+            std::io::stdin().read_line(&mut answer).ok();
 
             // anything other than yes (in any capitalisation) cancels
             if !answer.trim().eq_ignore_ascii_case("yes") {
@@ -91,7 +93,13 @@ pub fn unpair(database_folder: &str, device_name: Option<&String>) {
             let mut db = database::db_open(database_folder);            
 
             // remove all devices
-            let devices_removed = db_remove_all_devices(&mut db);
+            let devices_removed = match db_remove_all_devices(&mut db) {
+                Ok(deleted_rows ) => deleted_rows,
+                Err(e) => {
+                    eprintln!("Error. Could not remove devices: {e}");
+                    std::process::exit(1);
+                }
+            };
             println!("Unpaired {devices_removed} devices.")
         }
         // If a valid device name
@@ -100,10 +108,12 @@ pub fn unpair(database_folder: &str, device_name: Option<&String>) {
             let mut db = database::db_open(database_folder);
 
             match database::db_remove_device(&mut db, device_name) {
-                Some(_) =>
+                Ok(Some(_)) =>
                     println!("Unpaired {device_name}."),
-                None =>
+                Ok(None) =>
                     println!("Unpairing failed. No device called {device_name} is paired."),
+                Err(e) =>
+                    eprintln!("Error. Unpairing cancelled. Could not access database: {e}")                    
             }
         }
         // If the device name isn't known
@@ -116,7 +126,13 @@ pub fn unpair(database_folder: &str, device_name: Option<&String>) {
 
 pub fn devices(database_folder: &str) {
     let mut db = database::db_open(database_folder);            
-    let devices = database::db_get_device_list(&mut db);
+    let devices = match database::db_get_device_list(&mut db) {
+        Ok(devices) => devices,
+        Err(e) => {
+            eprintln!("Could not read the device list: {e}");
+            std::process::exit(1);
+        }
+    };
 
     // If no devices, then quit
     if devices.len() == 0 {
@@ -137,7 +153,8 @@ pub fn devices(database_folder: &str) {
     for device in devices.iter() {
         let name = &device.name;
         let created_at = &device.created_at;
-        let last_seen_at = &device.last_seen_at.as_deref().unwrap_or("Never connected");
+        let last_seen_at = &device.last_seen_at.as_deref()
+        .unwrap_or("Never connected");
 
         println!("{name:<name_width$}  {created_at:<19}  {last_seen_at}");
     }

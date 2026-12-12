@@ -49,10 +49,9 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
 // attachments are all files that are not utf8 encoded
 // attachments saved as their sha256 hash (without an extension) in the attachments directory
 // the actual file name (and type) are stored in the database
-pub fn save_attachment(attachments_folder: &std::path::Path, file_bytes: &[u8]) -> String {
+pub fn save_attachment(attachments_folder: &std::path::Path, file_bytes: &[u8]) -> std::io::Result<String> {
     // create attachment folder if it doesn't exist
-    std::fs::create_dir_all(&attachments_folder)
-    .expect("Failed to create attachment directory.");
+    std::fs::create_dir_all(&attachments_folder)?;
 
     // get the name
     let hash = hash_bytes(file_bytes);
@@ -62,38 +61,29 @@ pub fn save_attachment(attachments_folder: &std::path::Path, file_bytes: &[u8]) 
     // hash the existing file to make sure the contents are the same and there
     // wasn't an issue with saving
     if file_name.exists() {
-        let existing_file_contents = std::fs::read(&file_name).unwrap();
+        let existing_file_contents = std::fs::read(&file_name)?;
         let existing_hash = hash_bytes(&existing_file_contents);
 
         if hash == existing_hash {
             // if files are identical, then nothing to do
             // return the hash to the caller
-            return hash;
+            return Ok(hash);
         }
     }
 
     // ...if it doesn't, write the file with a .tmp extension in case of error
     let tmp_name = file_name.with_extension("tmp");
-    std::fs::write(&tmp_name, file_bytes)
-    .unwrap_or_else(
-        |e|
-        panic!("Failed to save attachment to temporary file. File: {hash}: {e}"));
+    std::fs::write(&tmp_name, file_bytes)?;
 
     // and then rename it and return the hash
-    std::fs::rename(tmp_name, file_name)
-    .unwrap_or_else(
-        |e|
-        panic!("Failed to rename attachment after writing to temporary file. File: {hash}: {e}"));
+    std::fs::rename(tmp_name, file_name)?;
 
-    return hash
+    return Ok(hash)
 }
 
 // function to read an attachment
-pub fn read_attachment(attachments_folder: &std::path::Path, file_hash: &str) -> Vec<u8> {
+pub fn read_attachment(attachments_folder: &std::path::Path, file_hash: &str) -> std::io::Result<Vec<u8>> {
     std::fs::read(&attachments_folder.join(&file_hash))
-    .unwrap_or_else(
-        |e|
-        panic!("Failed to read file: {file_hash}: {e}"))
 }
 
 // Tests
@@ -175,7 +165,7 @@ use super::*;
         let _ = std::fs::remove_dir_all(&tmp_path);
 
         // save the file
-        let hash = save_attachment(&tmp_path, file);
+        let hash = save_attachment(&tmp_path, file).unwrap();
 
         // check the file is in the folder (with the hash name)
         let file_path = tmp_path.join(hash);
@@ -197,14 +187,14 @@ use super::*;
         let _ = std::fs::remove_dir_all(&tmp_path);
 
         // save the file
-        let hash = save_attachment(&tmp_path, file);
+        let hash = save_attachment(&tmp_path, file).unwrap();
 
         // check the file is in the folder (with the hash name)
         let file_path = tmp_path.join(hash);
         assert!(file_path.exists());
 
         // save it again
-        let hash = save_attachment(&tmp_path, file);
+        let hash = save_attachment(&tmp_path, file).unwrap();
 
         // check its still there
         let file_path = tmp_path.join(hash);
@@ -222,10 +212,10 @@ use super::*;
         let file = b"\x89PNG map to atlantis";
         let tmp_path = std::env::temp_dir().join("porthole").join("readtest1");
         let _ = std::fs::remove_dir_all(&tmp_path);
-        let hash = save_attachment(&tmp_path, file);
+        let hash = save_attachment(&tmp_path, file).unwrap();
 
         // check that read_attachment gives back the same bytes as were written
-        assert_eq!(read_attachment(&tmp_path, &hash), file);
+        assert_eq!(read_attachment(&tmp_path, &hash).unwrap(), file);
 
     }
 

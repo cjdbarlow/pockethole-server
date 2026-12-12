@@ -49,23 +49,22 @@ pub async fn pair_device(
     let token = generate_device_token();
     let token_hash: String = hash_bytes(&token.as_bytes());
 
+    // Get count of consecutive wrong code entries
+    let mut count = state.pair_attempt_count.lock().await;
+
     // Connect to db, logging the hashes of the supplied code and token
     // (in its own block so the db lock is released before the sleep below)
     let outcome = {
-        let mut connection = state.db.lock().unwrap();
+        let mut connection = state.db.lock().expect("Database lock unsuccessful.");
         database::db_add_device(&mut connection, &code_hash, &token_hash)
     };
-
-
-    // Get count of consecutive wrong code entries
-    let mut count = state.pair_attempt_count.lock().await;
 
     // return outcome to client
     // -- if the pairing code was valid for that device name
     //     -- return the device name and the token
     // -- if the pairing code was invalid, then return a 401
     match outcome {
-        DatabaseRedeemOutcome::Paired(device) => {
+        Ok(DatabaseRedeemOutcome::Paired(device)) => {
             // reset pair attempt count
             *count = 0;
 
@@ -73,14 +72,20 @@ pub async fn pair_device(
             Ok(Json(json!({ "name" : device,
                             "token": token })))
         }
-        DatabaseRedeemOutcome::PairingCodeInvalid => {
+        Ok(DatabaseRedeemOutcome::PairingCodeInvalid) => {
             // advance the wrong-code count
             *count += 1;
 
             // If wrong-code limit reached, cancel every outstanding code
             if *count >= state.pair_limit_count {
-                let connection = state.db.lock().unwrap();
-                database::db_delete_all_pairing_codes(&connection);
+                let connection = state.db.lock().expect("Database lock unsuccessful.");
+                match database::db_delete_all_pairing_codes(&connection) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("Could not delete pairing codes: {e}");
+                        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                    }
+                }
                 *count = 0;
             }
 
@@ -88,6 +93,10 @@ pub async fn pair_device(
             tokio::time::sleep(Duration::from_secs(1)).await;
             // say no
             Err(StatusCode::UNAUTHORIZED)
+        }
+        Err(e) => {
+            eprintln!("Could not pair device: {e}");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }
 }
@@ -112,9 +121,10 @@ pub async fn check_token(
 
     // get the device id for that hash
     let device_id = {
-        let mut connection = state.db.lock().unwrap();
+        let mut connection = state.db.lock().expect("Database lock unsuccessful.");
         db_find_device(&mut connection, &token_hash)
-    };
+    }
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // If a device ID is found run the intended API call, otherwise return none
     match device_id {
@@ -135,9 +145,12 @@ pub struct CurrentRevisionNumber {
 pub async fn get_status(
     State(state): State<PortholeState>,
     Query(query): Query<CurrentRevisionNumber>,
-) -> Json<DatabaseStatus> {
-    let mut connection = state.db.lock().unwrap();
-    Json(database::db_get_status(&mut connection, query.since))
+) -> Result<Json<DatabaseStatus>, StatusCode> {
+    let mut connection = state.db.lock().expect("Database lock unsuccessful.");
+    let status = database::db_get_status(&mut connection, query.since)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(status))
 }
 
 
@@ -153,12 +166,21 @@ pub async fn get_file(
 
     // 1. Read the database record as a single transaction (lock not maintained)
     let record = {
-        let connection = state.db.lock().unwrap();
-        database::db_read_file(&connection, &file_path)
+        let connection = state.db.lock().expect("Database lock unsuccessful.");
+        
+        // handle database return
+        // - returns the file if found
+        // - if no file, return error File Not Found
+        // - if db error, return that too and log in server
+        match database::db_read_file(&connection, &file_path) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Err(StatusCode::NOT_FOUND),
+            Err(e) => {
+                eprintln!("Could not read file: {e}");
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+        }
     };
-
-    //// Error out if file missing or deleted (removes optional from record)
-    let record = record.ok_or(StatusCode::NOT_FOUND)?;
 
     // 2. handle each side
     let file_content = if record.is_binary {
@@ -166,7 +188,13 @@ pub async fn get_file(
         let hash = &record.file_hash
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
 
-        FileContent::Binary(read_attachment(&state.attachments_folder, hash))
+        match read_attachment(&state.attachments_folder, hash) {
+            Ok(file) => FileContent::Binary(file),
+            Err(e) => {
+                eprintln!("Could not read attachment: {e}");
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }            
+        }
     
     } else {
         // otherwise read the string directly
@@ -220,27 +248,41 @@ pub async fn put_file(
     //      - my reckon is it won't be - if the upload is tried again then the hashes will match
     //      - so the 'save file' process will be v quick and the db is unlikely to advance in that time
     {
-        let connection = state.db.lock().unwrap();
-        if database::db_get_file_current_revision(&connection, &file_path) != base_revision {
+        let connection = state.db.lock().expect("Database lock unsuccessful.");
+        
+        let current_revision = database::db_get_file_current_revision(&connection, &file_path)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+        if current_revision != base_revision {
             return Err(StatusCode::CONFLICT);
         }
     }
 
     // declare file as utf8 or binary
-    let content = classify_file(&body);
+    let file_type = classify_file(&body);
 
     // if the file is binary, then save it to the attachments folder 
-    if let FileContent::Binary(_) = &content {
-        save_attachment(&state.attachments_folder, &body);
+    if let FileContent::Binary(_) = &file_type {
+        match save_attachment(&state.attachments_folder, &body) {
+            Ok(_) => {},
+            Err(e) => {
+                eprintln!("Could not save file: {e}");
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+        };
     }
 
     // then write the record to the database
     //// open db connection
-    let mut connection = state.db.lock().unwrap();
+    let mut connection = state.db.lock().expect("Database lock unsuccessful.");
     //// check outcome
-    match database::db_write_file(&mut connection, &file_path, base_revision, &content,) {
-        DatabaseWriteOutcome::Stored(revision) => Ok(Json(json!({ "rev": revision }))),
-        DatabaseWriteOutcome::Refused => Err(StatusCode::CONFLICT),
+    match database::db_write_file(&mut connection, &file_path, base_revision, &file_type,) {
+        Ok(DatabaseWriteOutcome::Stored(revision)) => Ok(Json(json!({ "rev": revision }))),
+        Ok(DatabaseWriteOutcome::Refused) => Err(StatusCode::CONFLICT),
+        Err(e) => {
+            eprintln!("Could not write file: {e}");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
     }
 }
 
@@ -259,11 +301,15 @@ pub async fn delete_file(
     let text = header.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
     let base_revision: i64 = text.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
 
-    let mut connection = state.db.lock().unwrap();
+    let mut connection = state.db.lock().expect("Database lock unsuccessful.");
     match database::db_delete_file(&mut connection, &file_path, base_revision) {
-        DatabaseDeleteOutcome::Deleted(revision) => Ok(Json(json!({ "rev": revision }))),
-        DatabaseDeleteOutcome::NotFound => Err(StatusCode::NOT_FOUND),
-        DatabaseDeleteOutcome::Refused => Err(StatusCode::CONFLICT),
+        Ok(DatabaseDeleteOutcome::Deleted(revision)) => Ok(Json(json!({ "rev": revision }))),
+        Ok(DatabaseDeleteOutcome::NotFound) => Err(StatusCode::NOT_FOUND),
+        Ok(DatabaseDeleteOutcome::Refused) => Err(StatusCode::CONFLICT),
+        Err(e) => {
+            eprintln!("Could not delete file: {e}");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)            
+        }
     }
 }
 
