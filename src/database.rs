@@ -1,4 +1,5 @@
 //Libraries
+use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use crate::files::{FileContent, hash_bytes};
@@ -368,8 +369,6 @@ pub enum DatabaseWriteOutcome {
 }
 
 pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, content: &FileContent) -> rusqlite::Result<DatabaseWriteOutcome> {
-
-
     // 0. You gotta fight, for your right, to DB reads
     // (claim it before reading, so it doens't change before the read and the write
     let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -418,7 +417,6 @@ pub fn db_write_file(db: &mut Connection, file_path: &str, base_revision: i64, c
     // 6. Return result
     Ok(DatabaseWriteOutcome::Stored(new_revision))
 }
-
 
 // Delete a file in the database
 // NB: does not actually delete the file, just marks it as deleted and advances the db revision
@@ -482,6 +480,16 @@ pub fn db_get_file_current_revision(db: &Connection, file_path: &str) -> rusqlit
                 |row| row.get(0))
         .optional()?
         .unwrap_or(0))
+}
+
+// get the hashes of all attachments (current, as well as old revisions and deleted files) and return them as a hashset
+pub fn db_get_attachment_hashes_from_files(db: &Connection) -> rusqlite::Result<HashSet<String>> {
+    db.prepare("SELECT file_hash
+                    FROM files
+                    WHERE file_hash IS NOT NULL;")?
+        .query_map([], |row| row.get(0))?
+        .map(|hash| hash)
+        .collect::<rusqlite::Result<HashSet<String>>>()
 }
 
 // Tests
@@ -1287,5 +1295,52 @@ mod tests {
 
         // return 0 if no devices in db
         assert_eq!(db_remove_all_devices(&mut db), Ok(0));
+    }
+
+    #[test]
+    fn test_get_attachment_hashes_gets_hash() {
+        // open db and write a binary file
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        let binary_file = vec![137, 80, 78, 71];
+        assert_eq!(
+            db_write_file(&mut db, "map.png", 0, &FileContent::Binary(binary_file.clone())).unwrap(),
+            DatabaseWriteOutcome::Stored(1));
+
+        // check it finds the file
+        assert!(db_get_attachment_hashes_from_files(&db).unwrap().contains(&hash_bytes(&binary_file)));
+    }
+
+    #[test]
+    fn test_get_attachment_hashes_gets_revised_hashes() {
+        // open db and write a binary file
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        let binary_file = vec![137, 80, 78, 71];
+        let binary_file_new = vec![137, 80, 78, 71, 1];
+
+        assert_eq!(
+            db_write_file(&mut db, "map.png", 0, &FileContent::Binary(binary_file.clone())).unwrap(),
+            DatabaseWriteOutcome::Stored(1));
+        
+        // write the updated version
+        assert_eq!(
+            db_write_file(&mut db, "map.png", 1, &FileContent::Binary(binary_file_new.clone())).unwrap(),
+            DatabaseWriteOutcome::Stored(2));
+
+        // check it finds both files
+        assert!(db_get_attachment_hashes_from_files(&db).unwrap().contains(&hash_bytes(&binary_file)));
+        assert!(db_get_attachment_hashes_from_files(&db).unwrap().contains(&hash_bytes(&binary_file_new)));
+    }
+
+    #[test]
+    fn test_get_attachment_hashes_finds_nothing_for_utf8() {
+        // open db and write a text file
+        let mut db = Connection::open_in_memory().unwrap();
+        init_database(&db);
+        assert_eq!(db_write_file(&mut db, "inbox.org", 0, &FileContent::Utf8(String::from("* TODO Buy milk"))).unwrap(), DatabaseWriteOutcome::Stored(1));
+    
+        // check the vector is empty
+        assert!(db_get_attachment_hashes_from_files(&db).unwrap().is_empty());
     }
 }
