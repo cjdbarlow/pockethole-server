@@ -1,6 +1,6 @@
 // Libraries
-use axum::{routing::{get, post}, Router};
-use std::sync::{Arc, Mutex};
+use axum::{Router, routing::{get, post}};
+use std::{sync::{Arc, Mutex}};
 use axum::extract::DefaultBodyLimit;
 
 use crate::{api, database::db_remove_all_devices};
@@ -9,7 +9,7 @@ use crate::auth;
 use crate::files;
 
 // Functions that define the arguments called to porthole-server
-pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pair_limit_count: u8) {
+pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pair_limit_count: u8, auto_sweep_interval_time: &u16, sweep_age_time: &u16) {
     // Set database state to hand to the endpoints
     let state = api::PortholeState {
         db: Arc::new(Mutex::new(database::db_open(&database_folder))),
@@ -155,11 +155,32 @@ pub fn devices(database_folder: &str) {
         let created_at = &device.created_at;
         let last_seen_at = &device.last_seen_at.as_deref()
         .unwrap_or("Never connected");
-
         println!("{name:<name_width$}  {created_at:<19}  {last_seen_at}");
     }
     
     return;
+}
+
+pub fn sweep(database_folder: &str, sweep_age_time: u16) {
+    let db = database::db_open(database_folder);
+    let attachments_folder = std::path::Path::new(&database_folder).join("attachments");
+    let sweep_age_time = std::time::Duration::from_hours(sweep_age_time as u64);
+
+    let retained_files = match database::db_get_attachment_hashes_from_files(&db) {
+        Ok(files  ) => files,
+        Err(e) => {
+            eprintln!("Could not get file list from database: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    match files::sweep_attachments(&attachments_folder, &retained_files, sweep_age_time) {
+        Ok(count) => println!("Removed {count} unreferenced attachments."),
+        Err(e) => {
+            eprintln!("Failed during sweeping attachments: {e}.");
+            std::process::exit(1);
+        }
+    }
 }
 
 
@@ -172,6 +193,7 @@ pair NAME       Make a one-time code to pair a device called NAME
 devices         List paired devices
 unpair NAME     Remove a device
 unpair --all    Remove every device
+sweep           Remove old revisions of attachments
 help            Show this list"
                 );
             return;

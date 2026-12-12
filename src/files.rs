@@ -1,4 +1,5 @@
 //Libraries
+use std::collections::HashSet;
 use sha2::{Digest};
 use hex;
 
@@ -84,6 +85,42 @@ pub fn save_attachment(attachments_folder: &std::path::Path, file_bytes: &[u8]) 
 // function to read an attachment
 pub fn read_attachment(attachments_folder: &std::path::Path, file_hash: &str) -> std::io::Result<Vec<u8>> {
     std::fs::read(&attachments_folder.join(&file_hash))
+}
+
+// function to search attachment folder for orphaned attachments without entries in the database and remove them
+pub fn sweep_attachments(attachments_folder: &std::path::Path, retained: &HashSet<String>, min_age: std::time::Duration) -> std::io::Result<usize> {
+    // 1. get list of saved files
+    let file_list = match std::fs::read_dir(attachments_folder) {
+        Ok(file_list) => file_list,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+
+    // Check each file and tally the deletions
+    let mut deleted = 0;
+
+    for file in file_list {
+        let file = file?;
+
+        // if that file is still listed in the database, keep it
+        let file_name = file.file_name().to_string_lossy().to_string();
+        if retained.contains(&file_name) {
+            continue;
+        }
+
+        // or if its within the minimum_age window
+        let file_age = file.metadata()?.modified()?.elapsed().unwrap_or(std::time::Duration::ZERO);
+        if file_age < min_age {
+            continue;
+        }
+
+        // otherwise, delete it
+        std::fs::remove_file(file.path())?;
+        deleted += 1;
+    }
+
+    // return sum total of deleted files
+    Ok(deleted)
 }
 
 // Tests
@@ -219,4 +256,73 @@ use super::*;
 
     }
 
+    #[test]
+    fn test_sweep_attachments_deletes_unneeded_files() {
+        // write a file into the folder and make sure it exists
+        let file = b"\x89PNG map to atlantis";
+        let tmp_path = std::env::temp_dir().join("porthole").join("sweeptest1");
+        let _ = std::fs::remove_dir_all(&tmp_path);
+        let hash = save_attachment(&tmp_path, file).unwrap();
+        let file_path = tmp_path.join(hash);
+        assert!(file_path.exists());
+
+        // sweep with nothing retained and no minimum age
+        let deleted = sweep_attachments(&tmp_path, &HashSet::new(), std::time::Duration::ZERO).unwrap();
+
+        // check that one file was deleted, and that it was this one
+        assert_eq!(deleted, 1);
+        assert!(!file_path.exists());
+    }
+
+    #[test]
+    fn test_sweep_attachments_does_not_delete_needed_files() {
+        // write a file into the folder and make sure it exists
+        let file = b"\x89PNG map to atlantis";
+        let tmp_path = std::env::temp_dir().join("porthole").join("sweeptest2");
+        let _ = std::fs::remove_dir_all(&tmp_path);
+        let hash = save_attachment(&tmp_path, file).unwrap();
+        let file_path = tmp_path.join(&hash);
+        assert!(file_path.exists());
+
+        let mut retained = HashSet::new();
+        retained.insert(hash.to_string());
+
+        // sweep, keeping retained, but with no minimum age
+        let deleted = sweep_attachments(&tmp_path, &retained, std::time::Duration::ZERO).unwrap();
+
+        // check that nothing was deleted and the file exists
+        assert_eq!(deleted, 0);
+        assert!(file_path.exists());
+    }
+
+    #[test]
+    fn test_sweep_attachments_saves_recent_unneeded_files() {
+        // write a file into the folder and make sure it exists
+        let file = b"\x89PNG map to atlantis";
+        let tmp_path = std::env::temp_dir().join("porthole").join("sweeptest3");
+        let _ = std::fs::remove_dir_all(&tmp_path);
+        let hash = save_attachment(&tmp_path, file).unwrap();
+        let file_path = tmp_path.join(hash);
+        assert!(file_path.exists());
+
+        // sweep with nothing retained but a minimum age of one hour
+        let deleted = sweep_attachments(&tmp_path, &HashSet::new(), std::time::Duration::from_hours(1)).unwrap();
+
+        // check that nothing was deleted, and that the file exists
+        assert_eq!(deleted, 0);
+        assert!(file_path.exists());
+    }
+
+    #[test]
+    fn test_sweep_attachments_returns_zero_if_no_attachment_folder_exists() {
+        // make sure the folder doesn't exist
+        let tmp_path = std::env::temp_dir().join("porthole").join("sweeptest4");
+        let _ = std::fs::remove_dir_all(&tmp_path);
+
+        // sweep
+        let deleted = sweep_attachments(&tmp_path, &HashSet::new(), std::time::Duration::ZERO).unwrap();
+
+        // check that it returns 0
+        assert_eq!(deleted, 0);
+    }
 }
