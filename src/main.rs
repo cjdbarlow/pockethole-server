@@ -66,14 +66,14 @@ async fn main() {
     // define the arguments that porthole-server can be called with
     match args.get(1).map(|word| word.as_str()) {
         // start the server
-        Some("start") => commands::start(&listen, &database_folder, max_upload_mb, pair_limit_count, &auto_sweep_interval_time, &sweep_age_time).await,
+        Some("start") => commands::start(&listen, &database_folder, max_upload_mb, pair_limit_count, auto_sweep_interval_time, sweep_age_time).await,
         // pair a new device
         Some("pair") => commands::pair(&database_folder, args.get(2), pair_limit_time),
         // unpair a device (or all devices)
         Some("unpair") => commands::unpair(&database_folder, args.get(2)),
         // get list of currently paired devices
         Some("devices") => commands::devices(&database_folder),
-        // remove *orphaned* attachments
+        // remove *unreferenced* attachments TODO: clean up deleted ones also
         Some("sweep") => commands::sweep(&database_folder, sweep_age_time),
         // if no argument supplied (or if you write help), bring up the help list
         _ => commands::help(),

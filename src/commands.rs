@@ -1,6 +1,6 @@
 // Libraries
 use axum::{Router, routing::{get, post}};
-use std::{sync::{Arc, Mutex}};
+use std::{sync::{Arc, Mutex}, time::Duration};
 use axum::extract::DefaultBodyLimit;
 
 use crate::{api, database::db_remove_all_devices};
@@ -9,7 +9,7 @@ use crate::auth;
 use crate::files;
 
 // Functions that define the arguments called to porthole-server
-pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pair_limit_count: u8, auto_sweep_interval_time: &u16, sweep_age_time: &u16) {
+pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pair_limit_count: u8, auto_sweep_interval_time: u16, sweep_age_time: u16) {
     // Set database state to hand to the endpoints
     let state = api::PortholeState {
         db: Arc::new(Mutex::new(database::db_open(&database_folder))),
@@ -17,6 +17,50 @@ pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pa
         pair_limit_count,
         pair_attempt_count: Arc::new(tokio::sync::Mutex::new(0))
     };
+
+    // Start the sweep job, if enabled
+    if auto_sweep_interval_time > 0 {
+        // copy the state
+        let sweep_state = state.clone();
+        let sweep_age = Duration::from_hours(sweep_age_time as u64);
+
+        // start the async process
+        tokio::spawn(async move {
+            let mut sweep_timer = tokio::time::interval(Duration::from_hours(auto_sweep_interval_time as u64));
+
+            // delay the sweep process one tick
+            sweep_timer.tick().await;
+
+            // thereafter, every tick do the sweep
+            loop {
+                sweep_timer.tick().await;
+
+                // 1. get list of files to be retained
+                let retained = {
+                    // skip the sweep if the database lock isn't available, rather than crash the task
+                    let Ok(connection) = sweep_state.db.lock() else {
+                        eprintln!("Automatic sweep skipped: database lock not established.");
+                        continue;
+                    };
+
+                    // otherwise get the hashes of attachments still pointed to by the files table
+                    match database::db_get_attachment_hashes_from_files(&connection) {
+                        Ok(hashes) => hashes,
+                        Err(e) => {
+                            eprintln!("Automatic sweep skipped: could not read the attachment list: {e}");
+                            continue;
+                        }
+                    }
+                };
+
+                // 2. Delete orphaned files older than sweep_age
+                match files::sweep_attachments(&sweep_state.attachments_folder, &retained, sweep_age) {
+                    Ok(count) => println!("Automatic sweep removed {count} leftover files."),
+                    Err(e) => eprintln!("Automatic sweep failed: {e}"),
+                }
+            }
+        });
+    }
 
     // Define API endpoints
     //// Open routes accessible without a valid token
@@ -193,7 +237,7 @@ pair NAME       Make a one-time code to pair a device called NAME
 devices         List paired devices
 unpair NAME     Remove a device
 unpair --all    Remove every device
-sweep           Remove old revisions of attachments
+sweep           Remove unreferenced attachments
 help            Show this list"
                 );
             return;
