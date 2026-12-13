@@ -18,7 +18,7 @@ use crate::auth::{standardise_pairing_code, generate_device_token};
 
 // Database status shared by API handlers
 #[derive(Clone)]
-pub struct PortholeState {
+pub struct PocketholeState {
     pub db: Arc<Mutex<Connection>>,
     pub attachments_folder: std::path::PathBuf,
     pub pair_limit_count: u8,
@@ -27,7 +27,7 @@ pub struct PortholeState {
 
 // Endpoints
 pub async fn about() -> Json<Value> {
-    Json(json!({ "name": "porthole", "protocol": 1 }))
+    Json(json!({ "name": "pockethole", "protocol": 1 }))
 }
 
 
@@ -38,7 +38,7 @@ pub struct PairRequest {
 }
 
 pub async fn pair_device(
-        State(state): State<PortholeState>,
+        State(state): State<PocketholeState>,
         Json(request): Json<PairRequest>) -> Result<Json<Value>, StatusCode> {
 
     // Keep pairing code and code hash
@@ -103,7 +103,7 @@ pub async fn pair_device(
 
 // check token provides valid auth
 pub async fn check_token(
-    State(state): State<PortholeState>,
+    State(state): State<PocketholeState>,
     headers: HeaderMap,
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -143,7 +143,7 @@ pub struct CurrentRevisionNumber {
 
 /// get changes since the CurrentRevisionNumber
 pub async fn get_status(
-    State(state): State<PortholeState>,
+    State(state): State<PocketholeState>,
     Query(query): Query<CurrentRevisionNumber>,
 ) -> Result<Json<DatabaseStatus>, StatusCode> {
     let mut connection = state.db.lock().expect("Database lock unsuccessful.");
@@ -156,7 +156,7 @@ pub async fn get_status(
 
 // get a file by name
 pub async fn get_file(
-    State(state): State<PortholeState>,
+    State(state): State<PocketholeState>,
     Path(file_path): Path<String>, ) -> Result<Response, StatusCode> {
 
     //// check safe path
@@ -214,7 +214,7 @@ pub async fn get_file(
 
 // upload a new or changed file
 pub async fn put_file(
-    State(state): State<PortholeState>,
+    State(state): State<PocketholeState>,
     Path(file_path): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -288,7 +288,7 @@ pub async fn put_file(
 
 // delete a file
 pub async fn delete_file(
-    State(state): State<PortholeState>,
+    State(state): State<PocketholeState>,
     Path(file_path): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {

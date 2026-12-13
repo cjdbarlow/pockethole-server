@@ -81,7 +81,7 @@ pub fn db_open(database_folder: &str) -> Connection {
     .unwrap_or_else(|e| panic!("Could not create the data folder {database_folder}: {e}"));
 
     // open db
-    let db_path = std::path::Path::new(database_folder).join("porthole.db");
+    let db_path = std::path::Path::new(database_folder).join("pockethole.db");
     let db = Connection::open(&db_path)
         .unwrap_or_else(|e| panic!("Could not open connection to {db_path:?}: {e}"));
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -139,7 +139,7 @@ pub fn db_write_pairing_code(db: &mut Connection, device_name: &str, code_hash: 
                             WHERE device_name = ?1;",
                         [device_name])?;
 
-    // 3. Then save the new pairing, valid for PORTHOLE_PAIR_LIMIT_MINUTES minutes
+    // 3. Then save the new pairing, valid for POCKETHOLE_PAIR_LIMIT_MINUTES minutes
     let expiry = format!("+{pair_limit_time} minutes");
 
     transaction.execute("INSERT INTO pairing_codes (code_hash, device_name, expires_at)

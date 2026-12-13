@@ -8,10 +8,10 @@ use crate::database;
 use crate::auth;
 use crate::files;
 
-// Functions that define the arguments called to porthole-server
+// Functions that define the arguments called to pockethole-server
 pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pair_limit_count: u8, auto_sweep_interval_time: u16, sweep_age_time: u16) {
     // Set database state to hand to the endpoints
-    let state = api::PortholeState {
+    let state = api::PocketholeState {
         db: Arc::new(Mutex::new(database::db_open(&database_folder))),
         attachments_folder: std::path::Path::new(&database_folder).join("attachments"),
         pair_limit_count,
@@ -84,7 +84,7 @@ pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pa
 
     // Listener
     let listener = tokio::net::TcpListener::bind(listen).await.unwrap_or_else(|e| panic!("Could not listen on {listen}: {e}"));
-    println!("Porthole listening on {listen}");
+    println!("Pockethole listening on {listen}");
 
     // Wait for requests until stopped.
     axum::serve(listener, app).await.expect("Server stopped with an error");
@@ -94,7 +94,7 @@ pub async fn start(listen: &str, database_folder: &str, max_upload_mb: usize, pa
 pub fn pair(database_folder: &str, device_name: Option<&String>, pair_limit_time: u8) {
     // Stop if a name argument was not given
     let Some(device_name) = device_name else {
-        println!("Oh no! Pairing requires a device name. Usage: porthole-server pair NAME");
+        println!("Oh no! Pairing requires a device name. Usage: pockethole-server pair NAME");
         return;
     };
 
@@ -109,7 +109,7 @@ pub fn pair(database_folder: &str, device_name: Option<&String>, pair_limit_time
         Ok(database::DatabasePairOutcome::CodeSaved) =>
             println!("Pairing code for {device_name}: {code}\nValid for {pair_limit_time} minutes."),
         Ok(database::DatabasePairOutcome::DeviceNameInUse) =>
-            println!("A device called {device_name} is already paired. Unpair it with `porthole-server unpair {device_name}` first."),
+            println!("A device called {device_name} is already paired. Unpair it with `pockethole-server unpair {device_name}` first."),
         Err(e) => 
             eprintln!("Error. Could not save pairing code to device: {e}")
     }
@@ -162,7 +162,7 @@ pub fn unpair(database_folder: &str, device_name: Option<&String>) {
         }
         // If the device name isn't known
         _ => {
-            println!("Unpairing requires a device name. Usage: porthole-server unpair NAME");
+            println!("Unpairing requires a device name. Usage: pockethole-server unpair NAME");
             return;
         } 
     }
@@ -229,7 +229,7 @@ pub fn sweep(database_folder: &str, sweep_age_time: u16) {
 
 
 pub fn help() {
-    println!("Usage: porthole-server <command>
+    println!("Usage: pockethole-server <command>
 
 Commands:
 start           Start the server

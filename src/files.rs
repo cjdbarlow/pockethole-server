@@ -196,7 +196,7 @@ use super::*;
     fn test_save_attachment_writes_file() {
         // folder and file
         let file = b"\x89PNG map to atlantis";
-        let tmp_path = std::env::temp_dir().join("porthole").join("writetest1");
+        let tmp_path = std::env::temp_dir().join("pockethole").join("writetest1");
 
         // Clear the tmp folder
         let _ = std::fs::remove_dir_all(&tmp_path);
@@ -218,7 +218,7 @@ use super::*;
     fn test_save_attachment_stores_duplicates_only_once() {
         // folder and file
         let file = b"\x89PNG map to atlantis";
-        let tmp_path = std::env::temp_dir().join("porthole").join("writetest2");
+        let tmp_path = std::env::temp_dir().join("pockethole").join("writetest2");
 
         // Clear the tmp folder
         let _ = std::fs::remove_dir_all(&tmp_path);
@@ -247,7 +247,7 @@ use super::*;
     fn test_read_attachment_reads_file() {
         // replicate the write part of the save_attachment test
         let file = b"\x89PNG map to atlantis";
-        let tmp_path = std::env::temp_dir().join("porthole").join("readtest1");
+        let tmp_path = std::env::temp_dir().join("pockethole").join("readtest1");
         let _ = std::fs::remove_dir_all(&tmp_path);
         let hash = save_attachment(&tmp_path, file).unwrap();
 
@@ -260,7 +260,7 @@ use super::*;
     fn test_sweep_attachments_deletes_unneeded_files() {
         // write a file into the folder and make sure it exists
         let file = b"\x89PNG map to atlantis";
-        let tmp_path = std::env::temp_dir().join("porthole").join("sweeptest1");
+        let tmp_path = std::env::temp_dir().join("pockethole").join("sweeptest1");
         let _ = std::fs::remove_dir_all(&tmp_path);
         let hash = save_attachment(&tmp_path, file).unwrap();
         let file_path = tmp_path.join(hash);
@@ -278,7 +278,7 @@ use super::*;
     fn test_sweep_attachments_does_not_delete_needed_files() {
         // write a file into the folder and make sure it exists
         let file = b"\x89PNG map to atlantis";
-        let tmp_path = std::env::temp_dir().join("porthole").join("sweeptest2");
+        let tmp_path = std::env::temp_dir().join("pockethole").join("sweeptest2");
         let _ = std::fs::remove_dir_all(&tmp_path);
         let hash = save_attachment(&tmp_path, file).unwrap();
         let file_path = tmp_path.join(&hash);
@@ -299,7 +299,7 @@ use super::*;
     fn test_sweep_attachments_saves_recent_unneeded_files() {
         // write a file into the folder and make sure it exists
         let file = b"\x89PNG map to atlantis";
-        let tmp_path = std::env::temp_dir().join("porthole").join("sweeptest3");
+        let tmp_path = std::env::temp_dir().join("pockethole").join("sweeptest3");
         let _ = std::fs::remove_dir_all(&tmp_path);
         let hash = save_attachment(&tmp_path, file).unwrap();
         let file_path = tmp_path.join(hash);
@@ -316,7 +316,7 @@ use super::*;
     #[test]
     fn test_sweep_attachments_returns_zero_if_no_attachment_folder_exists() {
         // make sure the folder doesn't exist
-        let tmp_path = std::env::temp_dir().join("porthole").join("sweeptest4");
+        let tmp_path = std::env::temp_dir().join("pockethole").join("sweeptest4");
         let _ = std::fs::remove_dir_all(&tmp_path);
 
         // sweep
