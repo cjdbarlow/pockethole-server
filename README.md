@@ -2,6 +2,8 @@
 
 # Pockethole Server
 
+[![Pockethole Build Status](https://github.com/cjdbarlow/pockethole-server/actions/workflows/ci.yml/badge.svg)](https://github.com/cjdbarlow/pockethole-server/actions/workflows/ci.yml)
+
 Pockethole is a lightweight synchronisation tool designed for synchronising a single folder of a large number of small files between a handful of devices.
 
 Pockethole aspires to be lightweight, fast, and robust, with intelligent merge-conflict handling for a variety of common text file formats. It's lightweight and fast; the rest has yet to be determined.
