@@ -9,3 +9,12 @@ jobs:
         name: build
       - run: cargo test
         name: test
+  docker-image:
+    runs-on: ubuntu-latest
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t pockethole-server .
+        name: build
+      - run: docker run --rm pockethole-server pockethole-server help
+        name: test
